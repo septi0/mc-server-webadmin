@@ -338,7 +338,9 @@ class McServerInstMgr:
         else:
             v = version.parse(server_version)
 
-            if v >= version.parse("1.21"):
+            if v >= version.parse("26.1"):
+                return "java-25"
+            elif v >= version.parse("1.21"):
                 return "java-21"
             elif v >= version.parse("1.17"):
                 return "java-17"
