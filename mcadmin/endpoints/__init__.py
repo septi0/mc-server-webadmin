@@ -12,8 +12,8 @@ from .settings import settings_routes
 from .global_properties import global_properties_routes
 from .instances import instances_routes
 from .instance_backups import instance_backups_routes
-from .instance_datapacks import instance_datapacks_routes
-from .instance_mods import instance_mods_routes
+from .instance_addons import instance_addons_routes
+from .health import health_routes
 
 __all__ = ["setup"]
 
@@ -36,5 +36,5 @@ def setup(app: web.Application) -> None:
     app.add_routes(global_properties_routes)
     app.add_routes(instances_routes)
     app.add_routes(instance_backups_routes)
-    app.add_routes(instance_datapacks_routes)
-    app.add_routes(instance_mods_routes)
+    app.add_routes(instance_addons_routes)
+    app.add_routes(health_routes)

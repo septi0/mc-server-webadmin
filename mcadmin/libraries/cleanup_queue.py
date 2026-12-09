@@ -13,32 +13,12 @@ class CleanupQueue:
         return bool(self._queue)
 
     def push(self, id: str, handler: Callable, *args, **kwargs) -> None:
-        if self._get_index(id):
+        if self._get_index(id) is not None:
             raise ValueError(f"Job with id {id} already exists")
 
         self._queue.append((id, handler, args, kwargs))
 
-    async def pop(self, id: str) -> None:
-        index = self._get_index(id)
-
-        if not index:
-            raise ValueError(f"Job with id {id} not found")
-
-        self._queue.pop(index)
-
-    async def consume(self, id: str) -> None:
-        index = self._get_index(id)
-
-        if index is None:
-            raise ValueError(f"Job with id {id} not found")
-
-        (id, handler, args, kwargs) = self._queue.pop(index)
-        await self._execute(handler, *args, **kwargs)
-
     async def consume_all(self) -> None:
-        if not self._queue:
-            return
-
         while self._queue:
             (id, handler, args, kwargs) = self._queue.pop()
             await self._execute(handler, *args, **kwargs)

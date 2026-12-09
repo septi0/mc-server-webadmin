@@ -32,6 +32,7 @@ A modern web-based admin panel for managing Minecraft servers, worlds, and playe
 Docker run command:
 ```bash
 docker run -d \
+	--stop-timeout 60 \
 	-e MCADMIN_DISPLAY_IP=your.public.ip.address \
 	-p 8000:8000 \
 	-p 25565:25565 \
@@ -47,6 +48,7 @@ Docker compose file:
 services:
   mc-server-webadmin:
     image: ghcr.io/septi0/mc-server-webadmin:latest
+    stop_grace_period: 60s
     environment:
       - MCADMIN_DISPLAY_IP=your.public.ip.address
     ports:
@@ -55,6 +57,8 @@ services:
     volumes:
       - ./data:/data
 ```
+
+The stop timeout gives the server time to save the world: a clean stop can take up to 40 seconds, and Docker kills the container after 10 by default.
 
 ### 2. Configure
 
@@ -66,7 +70,7 @@ Common configuration options:
 - `MCADMIN_JAVA_MAX_MEMORY`: The maximum amount of memory to allocate to the Java process (default: `1G`)
 - `MCADMIN_DISPLAY_IP`: The IP address to display for connecting to the Minecraft server
 - `MCADMIN_WEB_TRUSTED_PROXIES`: Comma-separated list of trusted proxy IPs
-- `MCADMIN_WEB_BASE_URL`: The base URL for the web interface (default: `/`)
+- `MCADMIN_WEB_BASE_URL`: The base URL for the web interface (default: `/`). Use it when a reverse proxy serves the panel under a path such as `/mcadmin/`. The proxy must strip that prefix before passing requests on.
 
 **Note!** When running the application as a container (or using proxies / port forwarding, etc.), the real IP and port are not directly accessible to the app and it won't display the correct connect information. To fix this, use `MCADMIN_DISPLAY_IP` (or `MCADMIN_DISPLAY_HOST`), and `MCADMIN_DISPLAY_PORT` configuration options.
 
@@ -74,38 +78,38 @@ For details on available configuration options, please refer to the [config.samp
 
 ### 3. Access the Web UI
 
-Open your browser to [http://localhost:8000](http://localhost:8000)
+Open your browser to [http://localhost:8000](http://localhost:8000). On first start, the panel shows a setup page where you create the admin account.
 
 ---
 
 ## Local Installation (alternative to Docker installation)
 
-### 1. Clone the repository
+### Requirements
+
+- Python 3.10 or newer.
+- Java for the Minecraft versions you run: 25 for 26.1 and newer, 21 for 1.20.5 to 1.21.x, 17 for 1.17 to 1.20.4, 8 for older ones. Outside Docker, the panel runs every version with the one `java_bin` from the config.
+
+On Debian or Ubuntu: `apt install python3-venv` plus a JRE, for example `openjdk-21-jre-headless`.
+
+### Install
 
 ```bash
-git clone <your-repo-url>
-cd mc-server-webadmin
+python3 -m venv /opt/mc-server-webadmin
+/opt/mc-server-webadmin/bin/pip install git+https://github.com/septi0/mc-server-webadmin.git@v1.4.0
+ln -s /opt/mc-server-webadmin/bin/mc-server-webadmin /usr/local/bin/mc-server-webadmin
 ```
 
-### 2. Install dependencies
+### Configure
+
+Create `/etc/mc-server-webadmin/config.yml` from [config.sample.yml](config.sample.yml), and set `java_bin` to your Java binary.
+
+### Run
 
 ```bash
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
+mc-server-webadmin --config /etc/mc-server-webadmin/config.yml
 ```
 
-### 3. Configure
-
-```bash
-cp config.sample.yml config.yml
-```
-
-### 4. Run the server
-
-```bash
-python run.py --config config.yml
-```
+Open [http://localhost:8000](http://localhost:8000) and create the admin account on the setup page. The data folder is `/opt/mc-server-webadmin/var` unless you pass `--data`.
 
 ## Running commands via CLI
 Check the help for available commands as this feature is still under development.
@@ -117,8 +121,14 @@ docker exec -it <container-name> mc-server-webadmin users --help
 
 ### Local installation
 ```bash
-python run.py --config config.yml users --help
+mc-server-webadmin --config /etc/mc-server-webadmin/config.yml users --help
 ```
+
+If OpenID Connect is the only login method and the provider stops working, `mc-server-webadmin auth enable-local` turns username and password login back on.
+
+## Upgrading
+
+See [CHANGELOG.md](CHANGELOG.md). Each release lists what to check before updating.
 
 ## Openid Connect
 

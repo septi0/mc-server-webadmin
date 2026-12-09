@@ -14,9 +14,10 @@ __all__ = ["setup_web_server"]
 
 def setup_web_server(app: web.Application) -> None:
     _setup_variables(app)
-    _setup_jinja(app)
     _setup_sess(app)
     _setup_middlewares(app)
+    # after the middlewares, so the template context processor sees the logged-in user
+    _setup_jinja(app)
     _setup_endpoints(app)
     _setup_on_startup(app)
     _setup_on_shutdown(app)
@@ -32,6 +33,7 @@ def _setup_jinja(app: web.Application) -> None:
         filters={
             "format_datetime": lambda dt: (dt.strftime("%b %d, %Y · %H:%M %Z") if dt else ""),
         },
+        context_processors=[_auth_context],
     )
 
     env.globals.update(
@@ -39,6 +41,11 @@ def _setup_jinja(app: web.Application) -> None:
         build_version=app["di"].build_version,
         base_url=app["di"].base_url
     )
+
+
+async def _auth_context(request: web.Request) -> dict:
+    # set per request, the environment's globals are shared by concurrent requests
+    return {"auth_username": request.get("auth_username", ""), "auth_role": request.get("auth_role", "")}
 
 
 def _setup_sess(app: web.Application) -> None:

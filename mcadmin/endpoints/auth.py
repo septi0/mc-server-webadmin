@@ -2,7 +2,7 @@ import logging
 import aiohttp_jinja2
 import secrets
 from aiohttp import web
-from aiohttp_session import get_session
+from aiohttp_session import get_session, new_session
 from mcadmin.services.auth_config import AuthConfigService
 from mcadmin.services.oidc import OIDCService
 from mcadmin.services.sessions import SessionsService
@@ -10,7 +10,9 @@ from mcadmin.utils.url import sanitize_url_path
 from mcadmin.utils.web import get_di
 from mcadmin.utils.validate import validate_data, require_roles
 from mcadmin.services.users import UsersService
-from mcadmin.schemas.users import AuthSchema, CreatePasswordlessUserSchema
+from mcadmin.models.users import Users
+from mcadmin.schemas.users import AuthSchema, CreatePasswordlessUserSchema, SetupSchema
+from mcadmin.libraries.login_limiter import LoginLimiter
 
 auth_routes = web.RouteTableDef()
 logger = logging.getLogger(__name__)
@@ -27,6 +29,9 @@ async def login_template(request: web.Request):
     base_url: str = get_di(request).base_url
     get_data = request.query
     data = {}
+
+    if not await users_service.has_users():
+        raise web.HTTPFound(f"{base_url}setup")
 
     auth_methods = await auth_config_service.get_auth_methods()
     oidc_providers = await oidc_service.list_oidc_providers()
@@ -52,40 +57,66 @@ async def login_template(request: web.Request):
         data["message"] = ("danger", "Local login is disabled. Please authenticate using OIDC.")
         return data
 
-    session = await get_session(request)
     post_data = await request.post()
     get_data = request.query
 
     username = str(post_data.get("username", ""))
     password = str(post_data.get("password", ""))
-    next_url = sanitize_url_path(get_data.get("redirect", "/dashboard"))
+    next_url = sanitize_url_path(get_data.get("redirect", ""), fallback=f"{base_url}dashboard")
+
+    user, error = await _check_local_credentials(request, username, password)
+
+    if not user:
+        data["message"] = ("danger", error)
+        data["last_username"] = username
+        return data
+
+    await _start_user_session(request, user, auth_method="local")
+
+    logger.info(f"New login for user '{username}' (ip: {request['real_ip']})")
+    raise web.HTTPFound(next_url)
+
+
+@auth_routes.get("/setup")
+@auth_routes.post("/setup")
+@aiohttp_jinja2.template("setup.html")
+async def setup_template(request: web.Request):
+    users_service: UsersService = get_di(request).users_service
+    base_url: str = get_di(request).base_url
+    data = {}
+
+    if await users_service.has_users():
+        raise web.HTTPFound(f"{base_url}login")
+
+    if request.method == "GET":
+        return data
+
+    post_data = await request.post()
+
+    username = str(post_data.get("username", ""))
+    password = str(post_data.get("password", ""))
+    password_confirm = str(post_data.get("password_confirm", ""))
+
+    data["last_username"] = username
 
     try:
-        validate_data(AuthSchema, {"username": username, "password": password})
+        validate_data(SetupSchema, {"username": username, "password": password, "password_confirm": password_confirm})
     except Exception as e:
         data["message"] = ("danger", str(e))
         return data
 
-    user = await users_service.check_password(username, password)
+    user = await users_service.create_first_admin(username, password)
 
-    if user:
-        session["user_id"] = user.id
-        session["username"] = user.username
-        session["role"] = user.role
-        session["auth_method"] = "local"
+    if not user:
+        raise web.HTTPFound(f"{base_url}login")
 
-        logger.info(f"New login for user '{username}' (ip: {request['real_ip']})")
-        raise web.HTTPFound(next_url if next_url else f"{base_url}dashboard")
+    await _start_user_session(request, user, auth_method="local")
 
-    logger.warning(f"Failed login attempt for user '{username}' (ip: {request['real_ip']})")
-
-    data["message"] = ("danger", "Invalid credentials")
-    data["last_username"] = username
-
-    return data
+    logger.info(f"Admin user '{username}' created from the setup page (ip: {request['real_ip']})")
+    raise web.HTTPFound(f"{base_url}dashboard")
 
 
-@auth_routes.get("/login/oidc/{provider_id}")
+@auth_routes.get(r"/login/oidc/{provider_id:\d+}")
 @require_roles(["guest"])
 async def login_oidc_redirect(request: web.Request):
     auth_config_service: AuthConfigService = get_di(request).auth_config_service
@@ -119,7 +150,7 @@ async def login_oidc_redirect(request: web.Request):
     raise web.HTTPFound(auth_url)
 
 
-@auth_routes.get("/login/oidc/{provider_id}/callback")
+@auth_routes.get(r"/login/oidc/{provider_id:\d+}/callback")
 @require_roles(["guest"])
 async def login_oidc_callback(request: web.Request):
     oidc_service: OIDCService = get_di(request).oidc_service
@@ -169,7 +200,7 @@ async def login_oidc_callback(request: web.Request):
         return web.Response(text=f"Error validating OIDC ID token", status=400)
 
     oidc_sub = data.get("sub", "")
-    oidc_username = data.get("preferred_username", "")
+    oidc_username = data.get(provider.user_claim or "preferred_username", "")
 
     user = await users_service.get_user_by_identity(provider, oidc_sub)
 
@@ -179,10 +210,7 @@ async def login_oidc_callback(request: web.Request):
 
         raise web.HTTPFound(f"{base_url}login/link_account")
 
-    session["user_id"] = user.id
-    session["username"] = user.username
-    session["role"] = user.role
-    session["auth_method"] = "oidc"
+    await _start_user_session(request, user, auth_method="oidc")
 
     logger.info(f"New login via {provider.name} for user '{user.username}' (ip: {request['real_ip']})")
     raise web.HTTPFound(f"{base_url}dashboard")
@@ -200,11 +228,13 @@ async def link_account_template(request: web.Request):
     data = {}
 
     provider_id = session.get("oidc_provider")
+    oidc_sub = session.get("link_account_sub")
     suggested_username = session.get("link_account_username")
 
     data["suggested_username"] = suggested_username
 
-    if not provider_id:
+    # only reachable after a completed IdP login
+    if not provider_id or not oidc_sub:
         raise web.HTTPNotFound()
 
     provider = await oidc_service.get_oidc_provider(id=provider_id)
@@ -254,29 +284,27 @@ async def link_account_template(request: web.Request):
 
         try:
             user = await users_service.create_user(username=username, password="", role=role)
-            await users_service.add_user_identity(user, provider, session.get("link_account_sub", ""))
+            await users_service.add_user_identity(user, provider, oidc_sub)
         except Exception as e:
             logger.exception(f"Error creating user during OIDC registration: {e}")
             data["message"] = ("danger", "Error creating user. Please try again later.")
             return data
     elif action == "link_account":
+        if not allow_link_account:
+            data["message"] = ("danger", "Linking accounts is disabled. Please contact your administrator.")
+            return data
+
         username = str(post_data.get("username", ""))
         password = str(post_data.get("password", ""))
 
-        try:
-            validate_data(AuthSchema, {"username": username, "password": password})
-        except Exception as e:
-            data["message"] = ("danger", str(e))
-            return data
-
-        user = await users_service.check_password(username, password)
+        user, error = await _check_local_credentials(request, username, password)
 
         if not user:
-            data["message"] = ("danger", "Invalid credentials")
+            data["message"] = ("danger", error)
             return data
 
         try:
-            await users_service.add_user_identity(user, provider, session.get("link_account_sub", ""))
+            await users_service.add_user_identity(user, provider, oidc_sub)
         except Exception as e:
             logger.exception(f"Error linking user account during OIDC login: {e}")
             data["message"] = ("danger", "Error linking user account. Please try again later.")
@@ -285,10 +313,7 @@ async def link_account_template(request: web.Request):
         data["message"] = ("danger", "Invalid action.")
         return data
 
-    session["user_id"] = user.id
-    session["username"] = user.username
-    session["role"] = user.role
-    session["auth_method"] = "oidc"
+    await _start_user_session(request, user, auth_method="oidc")
 
     logger.info(f"New user '{username}' registered via {provider.name} (ip: {request['real_ip']})")
     raise web.HTTPFound(f"{base_url}dashboard")
@@ -301,22 +326,27 @@ async def logout(request: web.Request):
     session = await get_session(request)
     base_url: str = get_di(request).base_url
     redirect_location = f"{base_url}login"
+    auth_method = session.get("auth_method")
+    provider_id = session.get("oidc_provider")
 
-    if session.get("auth_method") == "oidc":
-        # Handle OIDC logout
-        provider = await oidc_service.get_oidc_provider(id=session.get("oidc_provider"))
-
-        if provider:
-            redirect_location = await oidc_service.get_oidc_provider_logout_endpoint(provider.config)
-
+    # end the local session first, the provider's logout page is best effort
     session.invalidate()
 
     logger.info(f"User '{request['auth_username']}' logged out")
 
+    if auth_method == "oidc":
+        try:
+            provider = await oidc_service.get_oidc_provider(id=provider_id)
+
+            if provider:
+                redirect_location = await oidc_service.get_oidc_provider_logout_endpoint(provider.config) or redirect_location
+        except Exception as e:
+            logger.warning(f"Could not get the OIDC provider's logout endpoint ({e})")
+
     raise web.HTTPFound(redirect_location)
 
 
-@auth_routes.post("/logout/oidc/{provider_id}/backchannel")
+@auth_routes.post(r"/logout/oidc/{provider_id:\d+}/backchannel")
 async def logout_oidc_backchannel(request: web.Request):
     oidc_service: OIDCService = get_di(request).oidc_service
     users_service: UsersService = get_di(request).users_service
@@ -353,3 +383,46 @@ async def logout_oidc_backchannel(request: web.Request):
     
     logger.info(f"All sessions invalidated for user '{user.username}' via OIDC backchannel logout")
     return web.Response(status=200)
+
+
+async def _check_local_credentials(request: web.Request, username: str, password: str) -> tuple[Users | None, str]:
+    """Check a local username and password, returning the user or the error to show"""
+    users_service: UsersService = get_di(request).users_service
+    login_limiter: LoginLimiter = get_di(request).login_limiter
+    ip = str(request["real_ip"])
+
+    if not login_limiter.reserve(ip):
+        logger.warning(f"Too many failed login attempts (ip: {ip})")
+        return None, "Too many failed login attempts. Try again later."
+
+    try:
+        validate_data(AuthSchema, {"username": username, "password": password})
+    except Exception as e:
+        return None, str(e)
+
+    user = await users_service.check_password(username, password)
+
+    if not user:
+        logger.warning(f"Failed login attempt for user '{username}' (ip: {ip})")
+        return None, "Invalid credentials"
+
+    login_limiter.clear(ip)
+    return user, ""
+
+
+async def _start_user_session(request: web.Request, user, *, auth_method: str) -> None:
+    sessions_service: SessionsService = get_di(request).sessions_service
+
+    # a fresh session (new token) on every login, keeping the provider needed for logout
+    old_session = await get_session(request)
+    oidc_provider = old_session.get("oidc_provider")
+
+    if old_session.identity:
+        await sessions_service.delete_session(str(old_session.identity))
+
+    session = await new_session(request)
+    session["user_id"] = user.id
+    session["auth_method"] = auth_method
+
+    if oidc_provider:
+        session["oidc_provider"] = oidc_provider

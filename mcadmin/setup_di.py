@@ -6,6 +6,7 @@ from mcadmin.utils.hash import hash_str
 from mcadmin.libraries.mc_server import McServerRunner, McServerInstMgr
 from mcadmin.libraries.di_container import DiContainer
 from mcadmin.libraries.queue_dispatcher import QueueDispatcher
+from mcadmin.libraries.login_limiter import LoginLimiter
 from mcadmin.services.users import UsersService
 from mcadmin.services.sessions import SessionsService
 from mcadmin.services.server import ServerService
@@ -37,7 +38,6 @@ def setup_di(deps: DiContainer, *, config: dict, data_directory: str = "") -> No
 
         web_server_config["ip"] = getattr(WebServerConfigSchema.model_fields.get("ip"), "default")
         web_server_config["port"] = getattr(WebServerConfigSchema.model_fields.get("port"), "default")
-        web_server_config["base_url"] = getattr(WebServerConfigSchema.model_fields.get("base_url"), "default")
 
     mc_server_config["server_ip"] = str(mc_server_config["server_ip"])
     mc_server_config["display_ip"] = str(mc_server_config["display_ip"]) if mc_server_config["display_ip"] else None
@@ -59,6 +59,7 @@ def setup_di(deps: DiContainer, *, config: dict, data_directory: str = "") -> No
     deps.mc_server_runner = McServerRunner(os.path.join(data_directory, "mc/current"), deps.mc_server_config, events_queue=deps.mc_server_ev_queue)
     deps.mc_server_inst_mgr = McServerInstMgr(os.path.join(data_directory, "mc"), deps.mc_server_config)
     deps.mc_server_ev_dispatcher = QueueDispatcher(deps.mc_server_ev_queue)
+    deps.login_limiter = LoginLimiter()
 
     # services
     deps.users_service = UsersService()

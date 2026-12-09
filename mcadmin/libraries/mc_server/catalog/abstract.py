@@ -11,3 +11,7 @@ class McServerSpecializedCatalog(ABC):
     @abstractmethod
     async def get_jvm_args(self) -> list[str]:
         pass
+
+    @abstractmethod
+    async def is_installed(self) -> bool:
+        pass

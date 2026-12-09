@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, model_validator, IPvAnyAddress, IPvAnyNetwork
+from pydantic import BaseModel, ConfigDict, Field, model_validator, IPvAnyAddress, IPvAnyNetwork
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Optional
 from ipaddress import ip_address
@@ -59,3 +59,5 @@ class WebServerConfigSchema(BaseSettings):
 class ConfigSchema(BaseModel):
     mc_server: McServerConfigSchema = Field(default_factory=McServerConfigSchema)
     web_server: WebServerConfigSchema = Field(default_factory=WebServerConfigSchema)
+
+    model_config = ConfigDict(extra="forbid")

@@ -39,23 +39,27 @@ class McServerBackup:
             logger.info(f"Creating backup directory {backup_dir}")
             os.makedirs(backup_dir)
 
-        for d, t in self.backup_targets:
-            src_path = os.path.join(self._instance_dir, d)
-            dst_path = os.path.join(backup_dir, d)
+        try:
+            for d, t in self.backup_targets:
+                src_path = os.path.join(self._instance_dir, d)
+                dst_path = os.path.join(backup_dir, d)
 
-            if not os.path.exists(src_path):
+                if not os.path.exists(src_path):
+                    if t == "dir":
+                        os.makedirs(dst_path)
+                    else:
+                        async with aiofiles.open(dst_path, "w") as f:
+                            await f.write("")
+
+                    continue
+
                 if t == "dir":
-                    os.makedirs(dst_path)
+                    await asyncio.to_thread(shutil.copytree, src_path, dst_path)
                 else:
-                    async with aiofiles.open(dst_path, "w") as f:
-                        await f.write("")
-
-                continue
-
-            if t == "dir":
-                await asyncio.to_thread(shutil.copytree, src_path, dst_path)
-            else:
-                await asyncio.to_thread(shutil.copy2, src_path, dst_path)
+                    await asyncio.to_thread(shutil.copy2, src_path, dst_path)
+        except Exception:
+            await asyncio.to_thread(shutil.rmtree, backup_dir, True)
+            raise
 
         logger.info(f"Successfully backed up data to {backup}")
 

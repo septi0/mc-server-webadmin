@@ -11,8 +11,7 @@ from packaging import version
 from .catalog import McServerCatalog
 from .properties_generator import McServerPropertiesGenerator
 from .backup import McServerBackup
-from .datapack import McServerDatapack
-from .mod import McServerMod
+from .addon import McServerAddon
 
 
 __all__ = [
@@ -34,6 +33,12 @@ class McServerInstMgr:
     default_server_port: int = 25565
     default_rcon_port: int = 25575
 
+    # addon kind -> (folder inside the instance, file extension)
+    addon_kinds: dict[str, tuple[str, str]] = {
+        "mods": ("mods", ".jar"),
+        "datapacks": (os.path.join("world", "datapacks"), ".zip"),
+    }
+
     def __init__(self, work_dir: str, server_config: dict) -> None:
         self._work_dir: str = work_dir
         self._server_config: dict = server_config
@@ -49,11 +54,15 @@ class McServerInstMgr:
 
         os.makedirs(instance_dir)
 
-        if world_archive:
-            await self._import_world(instance_dir, world_archive)
+        try:
+            if world_archive:
+                await self._import_world(instance_dir, world_archive)
 
-        await self._set_server_info(instance_dir, server_type=server_type, server_version=server_version)
-        await self._accept_eula(instance_dir)
+            await self._set_server_info(instance_dir, server_type=server_type, server_version=server_version)
+            await self._accept_eula(instance_dir)
+        except Exception:
+            await asyncio.to_thread(shutil.rmtree, instance_dir, True)
+            raise
 
         logger.info(f"Instance {instance} created successfully")
 
@@ -92,77 +101,38 @@ class McServerInstMgr:
 
     async def create_backup(self, instance: str, backup: str) -> None:
         """Create a backup for the given instance"""
-        instance_dir = self.get_instance_dir(instance, assert_exists=True)
-        backups_dir = self._get_backup_dir(instance)
-        mc_backup = McServerBackup(instance_dir, backups_dir)
-
-        await mc_backup.backup(backup)
+        await self._backup_factory(instance).backup(backup)
 
     async def restore_backup(self, instance: str, backup: str) -> None:
         """Restore a backup for the given instance"""
-        instance_dir = self.get_instance_dir(instance, assert_exists=True)
-        backups_dir = self._get_backup_dir(instance)
-        mc_backup = McServerBackup(instance_dir, backups_dir)
-
-        await mc_backup.restore(backup)
+        await self._backup_factory(instance).restore(backup)
 
         logger.info(f"Instance {instance} restored from backup {backup}")
 
     async def delete_backup(self, instance: str, backup: str) -> None:
         """Delete a backup for the given instance"""
-        instance_dir = self.get_instance_dir(instance, assert_exists=True)
-        backups_dir = self._get_backup_dir(instance)
-        mc_backup = McServerBackup(instance_dir, backups_dir)
+        await self._backup_factory(instance).delete_backup(backup)
 
-        await mc_backup.delete_backup(backup)
+    async def add_addon(self, instance: str, kind: str, name: str, *, file: BinaryIO) -> None:
+        """Add an addon (mod, datapack) to the given instance"""
+        await self._addon_factory(instance, kind).add(name, file=file)
 
-    async def add_datapack(self, instance: str, datapack_name: str, *, datapack_archive: BinaryIO) -> None:
-        """Add a datapack to the given instance"""
-        datapacks_dir = self._get_datapacks_dir(instance)
-        mc_datapack = McServerDatapack(datapacks_dir)
-
-        await mc_datapack.add(datapack_name, datapack_archive=datapack_archive)
-        
-    async def toggle_datapack(self, instance: str, datapack_name: str, *, enable: bool) -> None:
-        """Enable or disable a datapack for the given instance"""
-        datapacks_dir = self._get_datapacks_dir(instance)
-        mc_datapack = McServerDatapack(datapacks_dir)
+    async def toggle_addon(self, instance: str, kind: str, name: str, *, enable: bool) -> None:
+        """Enable or disable an addon of the given instance"""
+        addon = self._addon_factory(instance, kind)
 
         if enable:
-            await mc_datapack.enable(datapack_name)
+            await addon.enable(name)
         else:
-            await mc_datapack.disable(datapack_name)
+            await addon.disable(name)
 
-    async def delete_datapack(self, instance: str, datapack_name: str) -> None:
-        """Delete a datapack from the given instance"""
-        datapacks_dir = self._get_datapacks_dir(instance)
-        mc_datapack = McServerDatapack(datapacks_dir)
+    async def delete_addon(self, instance: str, kind: str, name: str) -> None:
+        """Delete an addon from the given instance"""
+        await self._addon_factory(instance, kind).delete(name)
 
-        await mc_datapack.delete(datapack_name)
-
-    async def add_mod(self, instance: str, mod_name: str, *, mod_jar: BinaryIO) -> None:
-        """Add a mod to the given instance"""
-        mods_dir = self._get_mods_dir(instance)
-        mc_mod = McServerMod(mods_dir)
-
-        await mc_mod.add(mod_name, mod_jar=mod_jar)
-        
-    async def toggle_mod(self, instance: str, mod_name: str, *, enable: bool) -> None:
-        """Enable or disable a mod for the given instance"""
-        mods_dir = self._get_mods_dir(instance)
-        mc_mod = McServerMod(mods_dir)
-
-        if enable:
-            await mc_mod.enable(mod_name)
-        else:
-            await mc_mod.disable(mod_name)
-
-    async def delete_mod(self, instance: str, mod_name: str) -> None:
-        """Delete a mod from the given instance"""
-        mods_dir = self._get_mods_dir(instance)
-        mc_mod = McServerMod(mods_dir)
-
-        await mc_mod.delete(mod_name)
+    def list_addons(self, instance: str, kind: str) -> list[tuple[int, bool]]:
+        """List the addons on disk of the given instance as (id, enabled)"""
+        return self._addon_factory(instance, kind).list()
 
     async def download_version(self, server_type: str, server_version: str) -> None:
         catalog = self._catalog_factory(server_type, server_version)
@@ -201,12 +171,18 @@ class McServerInstMgr:
         display_ip = self._server_config.get("display_ip")
         display_port = self._server_config.get("display_port")
 
-        if display_host:
-            info["host"] = display_host
-            info["ip"] = display_ip or socket.gethostbyname(info["host"])
-
-        info["ip"] = self._resolve_wildcard_ip(display_ip or info.get("ip") or self._server_config.get("server_ip", self.default_server_ip))
         info["port"] = display_port or self._server_config.get("server_port", self.default_server_port)
+
+        # lookups need DNS or a network route; without them, return what is known
+        try:
+            if display_host:
+                info["host"] = display_host
+                info["ip"] = display_ip or socket.gethostbyname(info["host"])
+
+            info["ip"] = self._resolve_wildcard_ip(display_ip or info.get("ip") or self._server_config.get("server_ip", self.default_server_ip))
+        except OSError as e:
+            logger.warning(f"Could not resolve the server's address ({e})")
+            info.setdefault("ip", None)
 
         return info
 
@@ -214,8 +190,11 @@ class McServerInstMgr:
         """Get the RCON connection info (IP and port)"""
         info = {}
 
+        server_ip = self._server_config.get("server_ip", self.default_server_ip)
+
         info["port"] = self._server_config.get("rcon_port", self.default_rcon_port)
-        info["ip"] = self._resolve_wildcard_ip(self._server_config.get("server_ip", self.default_server_ip))
+        # RCON runs on this machine, so a wildcard bind is reached on loopback
+        info["ip"] = {"0.0.0.0": "127.0.0.1", "": "127.0.0.1", "::": "::1"}.get(server_ip, server_ip)
 
         return info
 
@@ -230,10 +209,27 @@ class McServerInstMgr:
     async def _import_world(self, instance_dir: str, world_archive: BinaryIO) -> None:
         logger.info(f"Extracting existing world data archive")
 
-        # unzip archive
-        with zipfile.ZipFile(world_archive, "r") as zip_ref:
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, zip_ref.extractall, os.path.join(instance_dir, "world"))
+        world_dir = os.path.join(instance_dir, "world")
+
+        try:
+            with zipfile.ZipFile(world_archive, "r") as zip_ref:
+                await asyncio.to_thread(zip_ref.extractall, world_dir)
+        except zipfile.BadZipFile:
+            raise McServerInstMgrError("World archive is not a valid zip file")
+
+        if os.path.isfile(os.path.join(world_dir, "level.dat")):
+            return
+
+        # a zipped world folder holds the world one level down (macOS adds __MACOSX next to it)
+        entries = [e for e in os.listdir(world_dir) if e != "__MACOSX"]
+
+        if len(entries) != 1 or not os.path.isfile(os.path.join(world_dir, entries[0], "level.dat")):
+            raise McServerInstMgrError("World archive has no level.dat at its top or in a single folder")
+
+        nested_dir = f"{world_dir}.import"
+        os.rename(os.path.join(world_dir, entries[0]), nested_dir)
+        await asyncio.to_thread(shutil.rmtree, world_dir)
+        os.rename(nested_dir, world_dir)
 
     async def _accept_eula(self, instance_dir: str) -> None:
         logger.info(f"Accepting EULA")
@@ -270,7 +266,7 @@ class McServerInstMgr:
         async with aiofiles.open(start_script, "w") as f:
             await f.write("#!/usr/bin/env sh\n")
             await f.write(f"MCADMIN_RUNTIME_JAVA_BIN=${{MCADMIN_RUNTIME_JAVA_BIN:-{java_bin}}}\n")
-            await f.write(f'$MCADMIN_RUNTIME_JAVA_BIN $MCADMIN_RUNTIME_JVM_ARGS {" ".join(jvm_args)} "$@"\n')
+            await f.write(f'exec $MCADMIN_RUNTIME_JAVA_BIN $MCADMIN_RUNTIME_JVM_ARGS {" ".join(jvm_args)} "$@"\n')
 
         os.chmod(start_script, 0o755)
 
@@ -312,14 +308,18 @@ class McServerInstMgr:
 
         return instance_dir
 
-    def _get_backup_dir(self, instance: str) -> str:
-        return os.path.join(self.get_instance_dir(instance, assert_exists=True), "backups")
+    def _backup_factory(self, instance: str) -> McServerBackup:
+        instance_dir = self.get_instance_dir(instance, assert_exists=True)
 
-    def _get_datapacks_dir(self, instance: str) -> str:
-        return os.path.join(self.get_instance_dir(instance, assert_exists=True), "world", "datapacks")
+        return McServerBackup(instance_dir, os.path.join(instance_dir, "backups"))
 
-    def _get_mods_dir(self, instance: str) -> str:
-        return os.path.join(self.get_instance_dir(instance, assert_exists=True), "mods")
+    def _addon_factory(self, instance: str, kind: str) -> McServerAddon:
+        if kind not in self.addon_kinds:
+            raise McServerInstMgrError(f"Unknown addon kind: {kind}")
+
+        folder, extension = self.addon_kinds[kind]
+
+        return McServerAddon(os.path.join(self.get_instance_dir(instance, assert_exists=True), folder), extension)
 
     def _link_instance_to_current(self, instance: str) -> None:
         logger.info(f"Linking instance {instance} to 'current'")
@@ -340,7 +340,7 @@ class McServerInstMgr:
 
             if v >= version.parse("26.1"):
                 return "java-25"
-            elif v >= version.parse("1.21"):
+            elif v >= version.parse("1.20.5"):
                 return "java-21"
             elif v >= version.parse("1.17"):
                 return "java-17"

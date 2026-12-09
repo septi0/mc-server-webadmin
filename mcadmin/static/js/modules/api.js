@@ -4,14 +4,16 @@
         async fetch(url, request_method = 'GET', data = {}, headers = {}) {
             let options = {
                 method: request_method,
-                headers: headers,
+                headers: { "X-McAdmin": "1", ...headers },
             };
 
             if (request_method == 'POST') {
                 const form = new FormData();
 
                 for (let [key, value] of Object.entries(data)) {
-                    if (typeof value === 'object' && (value.constructor == Object || value instanceof Array) && value !== null) {
+                    if (value === null || value === undefined) continue;
+
+                    if (typeof value === 'object' && (value.constructor == Object || value instanceof Array)) {
                         value = JSON.stringify(value);
                     }
 
@@ -26,14 +28,10 @@
             }
 
             const response = await fetch(`${McServerWebadmin["API_URL"]}${url}`, options);
-            const response_data = await response.json();
+            const response_data = await response.json().catch(() => null);
 
-            if (!response_data && !response.ok) {
-                throw new Error("Failed to fetch data");
-            }
-
-            if (response_data.status && response_data.status === "error") {
-                throw new Error(response_data.message);
+            if (!response.ok) {
+                throw new Error(response_data?.message || `Request failed (${response.status})`);
             }
 
             return response_data;

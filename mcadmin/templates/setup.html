@@ -1,0 +1,41 @@
+{% extends "layout_auth.html" %}
+{% block title %}Setup{% endblock %}
+
+{% block content %}
+
+<div class="card shadow-sm">
+    <div class="card-body p-4">
+        <div class="text-center mb-3">
+            <i class="bi bi-person-gear fs-1"></i>
+            <h1 class="h4 mt-2 mb-0">Create the admin account</h1>
+            <div class="text-muted small">No users exist yet. This account will manage the panel.</div>
+        </div>
+
+        {% if message %}
+        <div class="alert alert-{{ message[0] }}" role="alert">{{ message[1] }}</div>
+        {% endif %}
+
+        <form method="post" action="">
+            <div class="mb-3">
+                <label for="username" class="form-label">Username</label>
+                <input id="username" name="username" type="text" class="form-control" required autofocus minlength="3" maxlength="100" value="{{ last_username | default('') }}">
+            </div>
+
+            <div class="mb-3">
+                <label for="password" class="form-label">Password</label>
+                <input id="password" name="password" type="password" class="form-control" required minlength="6" maxlength="100">
+            </div>
+
+            <div class="mb-2">
+                <label for="password_confirm" class="form-label">Confirm password</label>
+                <input id="password_confirm" name="password_confirm" type="password" class="form-control" required>
+            </div>
+
+            <button class="btn btn-primary w-100 mt-3" type="submit">
+                <i class="bi bi-check-lg me-1"></i>Create account
+            </button>
+        </form>
+    </div>
+</div>
+
+{% endblock %}

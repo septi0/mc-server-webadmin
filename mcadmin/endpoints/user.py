@@ -8,6 +8,7 @@ from mcadmin.services.users import UsersService
 from mcadmin.services.sessions import SessionsService
 from mcadmin.services.oidc import OIDCService
 from mcadmin.schemas.users import UpdatePasswordSchema
+from mcadmin.exceptions import NotFoundError, InvalidError, ConflictError
 
 user_routes = web.RouteTableDef()
 logger = logging.getLogger(__name__)
@@ -28,10 +29,6 @@ async def user_sessions_get(request: web.Request):
 
     session = await get_session(request)
     user_sessions = await sessions_service.get_user_sessions(request["auth_user_id"])
-
-    if not user_sessions:
-        return web.json_response([])
-
     user_sessions_list = []
 
     for s in user_sessions:
@@ -56,10 +53,6 @@ async def user_identities_get(request: web.Request):
     oidc_service: OIDCService = get_di(request).oidc_service
 
     identities = await users_service.get_user_identities(request["auth_user_id"])
-
-    if not identities:
-        return web.json_response([])
-
     identities_list = []
 
     for identity in identities:
@@ -73,7 +66,7 @@ async def user_identities_get(request: web.Request):
     return web.json_response(identities_list)
 
 
-@user_routes.delete("/api/self/sessions/{sess_id}")
+@user_routes.delete(r"/api/self/sessions/{sess_id:\d+}")
 @require_roles(["user", "admin"])
 async def user_session_delete(request: web.Request):
     sessions_service: SessionsService = get_di(request).sessions_service
@@ -84,21 +77,14 @@ async def user_session_delete(request: web.Request):
     session = await sessions_service.get_user_session(user_id, session_id)
 
     if not session:
-        return web.json_response({"status": "error", "message": "Session not found"}, status=404)
+        raise NotFoundError("Session not found")
 
-    try:
-        await sessions_service.delete_user_session(user_id, session_id)
-    except Exception as e:
-        logger.exception(f"Failed to delete session for user '{user_id}' ({e})")
-        return web.json_response(
-            {"status": "error", "message": f"Failed to delete session ({e})"},
-            status=500,
-        )
+    await sessions_service.delete_user_session(user_id, session_id)
 
     return web.json_response({"status": "success", "message": "Session deleted successfully"})
 
 
-@user_routes.delete("/api/self/identities/{identity_id}")
+@user_routes.delete(r"/api/self/identities/{identity_id:\d+}")
 @require_roles(["user", "admin"])
 async def user_identity_delete(request: web.Request):
     users_service: UsersService = get_di(request).users_service
@@ -109,16 +95,15 @@ async def user_identity_delete(request: web.Request):
     identity = await users_service.get_user_identity(id=identity_id, user_id=user_id)
 
     if not identity:
-        return web.json_response({"status": "error", "message": "Identity not found"}, status=404)
+        raise NotFoundError("Identity not found")
 
-    try:
-        await users_service.delete_user_identity(identity)
-    except Exception as e:
-        logger.exception(f"Failed to delete identity for user '{user_id}' ({e})")
-        return web.json_response(
-            {"status": "error", "message": f"Failed to delete identity ({e})"},
-            status=500,
-        )
+    user = await users_service.get_user(id=user_id)
+
+    # a passwordless user would have no way left to log in
+    if not user.password and len(await users_service.get_user_identities(user_id)) == 1:
+        raise ConflictError("Set a password before removing your only linked account")
+
+    await users_service.delete_user_identity(identity)
 
     return web.json_response({"status": "success", "message": "Identity deleted successfully"})
 
@@ -126,27 +111,19 @@ async def user_identity_delete(request: web.Request):
 @user_routes.post("/api/self/update")
 @require_roles(["user", "admin"])
 @validate_request(UpdatePasswordSchema)
-async def user_update(request: web.Request):
+async def user_update(request: web.Request, body: UpdatePasswordSchema):
     users_service: UsersService = get_di(request).users_service
+    sessions_service: SessionsService = get_di(request).sessions_service
 
-    post_data = await request.post()
-
-    current_password = str(post_data.get("current_password", ""))
-    new_password = str(post_data.get("new_password", ""))
-
-    user = await users_service.check_password(request["auth_username"], current_password, validate_passwordless=True)
+    user = await users_service.check_password(request["auth_username"], body.current_password, validate_passwordless=True)
 
     if not user:
-        return web.json_response({"status": "error", "message": "Current password is incorrect"}, status=403)
+        raise InvalidError("Current password is incorrect")
 
-    try:
-        await users_service.update_user(user, password=new_password)
-    except Exception as e:
-        logger.exception(f"Failed to update password for user '{user.username}' ({e})")
-        return web.json_response(
-            {"status": "error", "message": f"Failed to update password ({e})"},
-            status=500,
-        )
+    await users_service.update_user(user, password=body.new_password)
+
+    session = await get_session(request)
+    await sessions_service.delete_all_user_sessions(user.id, except_token=session.identity)
 
     logger.info(f"User '{user.username}' updated their password")
     return web.json_response({"status": "success", "message": "Password updated successfully"})

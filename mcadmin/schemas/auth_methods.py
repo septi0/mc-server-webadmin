@@ -1,18 +1,8 @@
-import json
-from pydantic import BaseModel, model_validator, field_validator, Field
+from pydantic import BaseModel, field_validator, Field, Json
 from typing import Literal, List
 
 class UpdateAuthMethodsSchema(BaseModel):
-    auth_methods: List[Literal["local", "oidc"]] = Field(title="Authentication Methods")
-
-    @model_validator(mode="before")
-    def parse_auth_methods(cls, values):
-        auth_methods = values.get("auth_methods", "[]")
-
-        if isinstance(auth_methods, str):
-            values["auth_methods"] = json.loads(auth_methods)
-
-        return values
+    auth_methods: Json[List[Literal["local", "oidc"]]] = Field(title="Authentication Methods")
 
     @field_validator("auth_methods")
     @classmethod

@@ -38,7 +38,7 @@
 
                 if (this.server_info) {
                     if (this.server_info.host) {
-                        this.server_info.ip_display = this.server_info.host + ' (' + this.server_info.ip + ')';
+                        this.server_info.ip_display = this.server_info.ip ? this.server_info.host + ' (' + this.server_info.ip + ')' : this.server_info.host;
                     } else {
                         this.server_info.ip_display = this.server_info.ip;
                     }

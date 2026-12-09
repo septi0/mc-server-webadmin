@@ -1,3 +1,4 @@
+import asyncio
 import bcrypt
 from mcadmin.models.users import Users
 from mcadmin.models.user_identities import UserIdentities
@@ -6,14 +7,25 @@ from mcadmin.models.oidc_providers import OIDCProviders
 
 class UsersService:
     def __init__(self):
-        pass
+        self._first_admin_lock = asyncio.Lock()
 
     async def create_user(self, **kwargs) -> Users:
         if kwargs["password"]:
-            kwargs["password"] = self._hash_password(kwargs["password"])
+            kwargs["password"] = await self._hash_password(kwargs["password"])
 
         user = await Users.create(**kwargs)
         return user
+
+    async def create_first_admin(self, username: str, password: str) -> Users | None:
+        """Create the admin account if no user exists yet, None otherwise"""
+        async with self._first_admin_lock:
+            if await self.has_users():
+                return None
+
+            return await self.create_user(username=username, password=password, role="admin")
+
+    async def has_users(self) -> bool:
+        return await Users.exists()
 
     async def add_user_identity(self, user: Users, provider: OIDCProviders, sub: str) -> UserIdentities:
         identity = await UserIdentities.create(user_id=user.id, provider_id=provider.id, sub=sub)
@@ -46,7 +58,7 @@ class UsersService:
 
     async def update_user(self, user: Users, **kwargs) -> None:
         if "password" in kwargs and kwargs["password"]:
-            kwargs["password"] = self._hash_password(kwargs["password"])
+            kwargs["password"] = await self._hash_password(kwargs["password"])
 
         user.update_from_dict(kwargs)
         await user.save()
@@ -70,10 +82,10 @@ class UsersService:
         if not user.password:
             return user if validate_passwordless else None
 
-        return user if bcrypt.checkpw(password.encode(), user.password.encode()) else None
+        return user if await asyncio.to_thread(bcrypt.checkpw, password.encode(), user.password.encode()) else None
 
-    def _hash_password(self, password: str) -> str:
+    async def _hash_password(self, password: str) -> str:
         salt = bcrypt.gensalt()
-        hashed = bcrypt.hashpw(password.encode(), salt)
+        hashed = await asyncio.to_thread(bcrypt.hashpw, password.encode(), salt)
 
         return hashed.decode()

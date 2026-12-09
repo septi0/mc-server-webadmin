@@ -40,11 +40,16 @@ def main():
 
     user_update_parser = users_subparsers.add_parser("update", help="Update an existing user")
     user_update_parser.add_argument("--username", required=True, help="Username of the user to update")
-    user_update_parser.add_argument("--role", required=True, help="New role of the user")
-    user_update_parser.add_argument("--password", required=True, help="New password of the user")
+    user_update_parser.add_argument("--role", help="New role of the user")
+    user_update_parser.add_argument("--password", help="New password of the user")
 
     user_delete_parser = users_subparsers.add_parser("delete", help="Delete a user")
     user_delete_parser.add_argument("--username", required=True, help="Username of the user to delete")
+
+    auth_parser = subparsers.add_parser("auth", help="Authentication commands")
+    auth_subparsers = auth_parser.add_subparsers(title="Auth Commands", dest="subcommand", required=True)
+
+    auth_subparsers.add_parser("enable-local", help="Allow login with username and password again")
 
     global_keys = ["log_file", "log_level", "config_file", "data_directory"]
 
@@ -61,9 +66,11 @@ def main():
         for error in e.errors(include_url=False):
             loc = ".".join(str(x) for x in error["loc"]) if error["loc"] else "general"
             print(f"  - {loc}: {error['msg']}")
-            exit()
 
         print(f"\nCheck documentation for more information on how to configure Mc-Server-Webadmin")
+        sys.exit(2)
+    except McServerWebadminRuntimeError as e:
+        print(e)
         sys.exit(2)
 
     mcadmin.run(**cmd_args)

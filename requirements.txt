@@ -4,7 +4,6 @@ pydantic-settings==2.10.1
 aiohttp==3.12.15
 aiohttp_jinja2==1.6
 aiohttp_session==2.12.1
-aiohttp_security==0.5.0
 tortoise-orm==0.25.1
 aiosqlite==0.21.0
 bcrypt==4.3.0

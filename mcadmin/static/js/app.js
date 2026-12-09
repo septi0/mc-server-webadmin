@@ -10,7 +10,6 @@
     // app constants
     McServerWebadmin["API_URL"] = `${app_config.base_url}api/`;
     McServerWebadmin["WS_URL"] = `${app_config.base_url}ws/`;
-    McServerWebadmin['STATS_POLLING_INTERVAL'] = 15000;
 
     McServerWebadmin['createApp'] = function (options) {
         const app = createApp(options);

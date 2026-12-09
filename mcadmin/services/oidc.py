@@ -2,8 +2,11 @@ import time
 import httpx
 import asyncio
 from authlib.integrations.httpx_client import AsyncOAuth2Client
-from authlib.jose import jwt, JsonWebKey
+from authlib.jose import JsonWebToken, JsonWebKey
 from mcadmin.models.oidc_providers import OIDCProviders
+
+# asymmetric algorithms only: authlib's default jwt also accepts "none"
+jwt = JsonWebToken(["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"])
 
 
 class OIDCService:
@@ -43,7 +46,8 @@ class OIDCService:
 
         try:
             oidc_meta = await self.get_oidc_provider_meta(issuer_url, force_discovery=True)
-            return all(key in oidc_meta for key in check_keys)
+            # tokens are checked against the configured URL, so it must be the exact issuer
+            return all(key in oidc_meta for key in check_keys) and oidc_meta["issuer"] == issuer_url
         except Exception:
             return False
 
@@ -97,42 +101,10 @@ class OIDCService:
         return token
 
     async def validate_oidc_id_token(self, provider_config: dict, token: str, *, nonce: str) -> dict:
-        oidc_meta = await self.get_oidc_provider_meta(provider_config["issuer_url"])
-        jwks_uri = oidc_meta['jwks_uri']
-        jwks = await self._fetch_oidc_provider_jwks(jwks_uri)
-        key_set = JsonWebKey.import_key_set(jwks)
-
-        claims = jwt.decode(
-            token,
-            key_set,
-            claims_options={
-                "iss": {"values": [provider_config["issuer_url"]], "essential": True},
-                "aud": {"values": [provider_config["client_id"]], "essential": True},
-                "exp": {"essential": True},
-                "iat": {"essential": True},
-                "nonce": {"values": [nonce], "essential": True},
-            },
-        )
-        claims.validate()
-        return dict(claims)
+        return await self._decode_token(provider_config, token, {"nonce": {"values": [nonce], "essential": True}})
     
     async def validate_oidc_logout_token(self, provider_config: dict, token: str) -> dict:
-        oidc_meta = await self.get_oidc_provider_meta(provider_config["issuer_url"])
-        jwks_uri = oidc_meta['jwks_uri']
-        jwks = await self._fetch_oidc_provider_jwks(jwks_uri)
-        key_set = JsonWebKey.import_key_set(jwks)
-
-        claims = jwt.decode(
-            token,
-            key_set,
-            claims_options={
-                "iss": {"values": [provider_config["issuer_url"]], "essential": True},
-                "aud": {"values": [provider_config["client_id"]], "essential": True},
-                "exp": {"essential": True},
-                "iat": {"essential": True},
-            },
-        )
-        claims.validate()
+        claims = await self._decode_token(provider_config, token)
         
         events = claims.get("events")
         if not isinstance(events, dict) or "http://schemas.openid.net/event/backchannel-logout" not in events:
@@ -148,11 +120,11 @@ class OIDCService:
         if claims["iat"] < now - 300:
             raise ValueError("Logout token too old")
         
-        return dict(claims)
+        return claims
 
-    async def get_oidc_provider_logout_endpoint(self, provider_config: dict) -> str:
+    async def get_oidc_provider_logout_endpoint(self, provider_config: dict) -> str | None:
         oidc_meta = await self.get_oidc_provider_meta(provider_config['issuer_url'])
-        end_session_endpoint = oidc_meta['end_session_endpoint']
+        end_session_endpoint = oidc_meta.get('end_session_endpoint')
 
         return end_session_endpoint
 
@@ -161,6 +133,26 @@ class OIDCService:
             return
         
         await OIDCProviders.filter(auto_launch=True).exclude(id=oidc_provider.id).update(auto_launch=False)
+
+    async def _decode_token(self, provider_config: dict, token: str, extra_claims: dict | None = None) -> dict:
+        """Verify a token's signature and standard claims, returning its claims"""
+        oidc_meta = await self.get_oidc_provider_meta(provider_config["issuer_url"])
+        jwks = await self._fetch_oidc_provider_jwks(oidc_meta["jwks_uri"])
+        key_set = JsonWebKey.import_key_set(jwks)
+
+        claims = jwt.decode(
+            token,
+            key_set,
+            claims_options={
+                "iss": {"values": [provider_config["issuer_url"]], "essential": True},
+                "aud": {"values": [provider_config["client_id"]], "essential": True},
+                "exp": {"essential": True},
+                "iat": {"essential": True},
+                **(extra_claims or {}),
+            },
+        )
+        claims.validate()
+        return dict(claims)
 
     async def _fetch_oidc_provider_jwks(self, jwks_uri: str) -> dict:
         async with httpx.AsyncClient() as client:

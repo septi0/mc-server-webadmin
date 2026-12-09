@@ -31,3 +31,13 @@ class UpdateUserSchema(BaseModel):
 class AuthSchema(BaseModel):
     username: str = Field(title="Username", min_length=3, max_length=100)
     password: str = Field(title="Password", min_length=6, max_length=100)
+
+
+class SetupSchema(AuthSchema):
+    password_confirm: str = Field(title="Confirm Password")
+
+    @model_validator(mode="after")
+    def check_passwords_match(self):
+        if self.password != self.password_confirm:
+            raise ValueError("Passwords do not match")
+        return self

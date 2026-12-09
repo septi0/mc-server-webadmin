@@ -16,7 +16,7 @@
                         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                     </div>
                     <div class="modal-body">
-                        <p>${message}</p>
+                        <p></p>
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-secondary flex-fill flex-lg-grow-0" data-bs-dismiss="modal">Cancel</button>
@@ -25,6 +25,8 @@
                 </div>
             </div>
         `;
+
+        modal_el.querySelector(".modal-body p").textContent = message;
 
         document.body.appendChild(modal_el);
 

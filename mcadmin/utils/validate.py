@@ -1,6 +1,6 @@
 from typing import Callable, Type
 from pydantic import BaseModel, ValidationError
-from aiohttp import web
+from mcadmin.exceptions import InvalidError
 
 __all__ = ["require_roles", "validate_request", "validate_data"]
 
@@ -16,13 +16,11 @@ def validate_request(schema: Type[BaseModel]) -> Callable:
     def decorator(handler):
         async def wrapper(request):
             try:
-                data = await request.post()
-                schema.model_validate(dict(data))
+                data = schema.model_validate(dict(await request.post()))
             except (ValidationError, ValueError) as e:
-                errors = _format_errors(e, schema)
-                return web.json_response({"status": "error", "message": errors}, status=403)
+                raise InvalidError(_format_errors(e, schema))
 
-            return await handler(request)
+            return await handler(request, data)
 
         return wrapper
 

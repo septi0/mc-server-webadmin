@@ -43,7 +43,7 @@ class McServerPropertiesGenerator:
         "rcon.password": {"empty": True},
     }
 
-    level_types: list[str] = ["default", "flat", "large_biomes", "amplified"]
+    level_types: list[str] = properties["level-type"]["values"]
 
     min_server_version: str = "1.7.10"
 
@@ -87,6 +87,9 @@ class McServerPropertiesGenerator:
             prop_empty = prop_info.get("empty", False)
             prop_values = prop_info.get("values", [])
             prop_type = prop_info.get("type", "str")
+
+            if isinstance(value, str) and ("\n" in value or "\r" in value):
+                raise McServerPropertyError(f"Property '{key}' cannot contain line breaks")
 
             if not prop_empty and value == "":
                 raise McServerPropertyError(f"Property '{key}' cannot be empty")

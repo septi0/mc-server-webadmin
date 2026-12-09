@@ -1,4 +1,6 @@
 import os
+import asyncio
+import shutil
 import logging
 from .error import McServerCatalogError
 from .patcher import McServerPatcher
@@ -36,24 +38,33 @@ class McServerCatalog:
 
         self._version_dir = os.path.join(versions_dir, f"{self.server_type}-{self.server_version}")
 
-    async def download(self, no_cache: bool = False) -> None:
+    async def download(self) -> None:
         """Download/setup the server environment"""
         logger.info(f"Attempting to download server version {self.server_version} ({self.server_type})")
 
         if os.path.exists(self._version_dir):
-            if not no_cache:
+            if await self._specialized_catalog_factory().is_installed():
                 logger.info(f"Server version {self.server_version} ({self.server_type}) already exists, skipping download")
                 return
 
-        specialized_catalog = self._specialized_catalog_factory()
-        patcher = McServerPatcher(self._version_dir, self.server_version)
+            logger.warning(f"Server version {self.server_version} ({self.server_type}) is missing its server files, downloading it again")
 
-        await specialized_catalog.download()
-        await patcher.patch()
+        # download next to the final folder and move it in place only when complete,
+        # so a version folder always holds a whole server
+        tmp_dir = f"{self._version_dir}.download"
+        await asyncio.to_thread(shutil.rmtree, tmp_dir, True)
+
+        try:
+            await self._specialized_catalog_factory(tmp_dir).download()
+            await McServerPatcher(tmp_dir, self.server_version).patch()
+
+            await asyncio.to_thread(shutil.rmtree, self._version_dir, True)
+            os.rename(tmp_dir, self._version_dir)
+        except Exception:
+            await asyncio.to_thread(shutil.rmtree, tmp_dir, True)
+            raise
 
         logger.info(f"Server downloaded successfully")
-
-        return
 
     def get_link_paths(self) -> list[str]:
         """Get the list of link paths needed for the server"""
@@ -75,8 +86,8 @@ class McServerCatalog:
 
         return jvm_args
 
-    def _specialized_catalog_factory(self) -> VanillaServerCatalog | ForgeServerCatalog:
+    def _specialized_catalog_factory(self, version_dir: str | None = None) -> VanillaServerCatalog | ForgeServerCatalog:
         if not self.server_type in self.server_types:
             raise McServerCatalogError(f"Unsupported server type: {self.server_type}")
 
-        return self.server_types[self.server_type]["handler"](self._version_dir, self.server_version, java_bin=self._java_bin)
+        return self.server_types[self.server_type]["handler"](version_dir or self._version_dir, self.server_version, java_bin=self._java_bin)

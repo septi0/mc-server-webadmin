@@ -1,5 +1,4 @@
-import json
-from pydantic import BaseModel, Field, model_validator, field_validator
+from pydantic import BaseModel, Field, Json, field_validator
 from typing import Optional
 
 class OIDCProviderConfig(BaseModel):
@@ -14,35 +13,16 @@ class OIDCProviderConfig(BaseModel):
             raise ValueError("Scope must contain 'openid'")
         return v
 
+class UpdateOIDCProviderConfig(OIDCProviderConfig):
+    client_secret: str = Field(title="Client Secret", default="", max_length=200)
+
 class CreateOIDCProviderSchema(BaseModel):
     name: str = Field(title="Name", min_length=2, max_length=100)
     default: bool = Field(title="Default", default=False)
     allow_registration: bool = Field(title="Auto Register", default=False)
     auto_launch: bool = Field(title="Auto Launch", default=False)
     user_claim: Optional[str] = Field(title="User Claim", max_length=100, default=None)
-    config: OIDCProviderConfig = Field(title="Config")
+    config: Json[OIDCProviderConfig] = Field(title="Config")
 
-    @model_validator(mode="before")
-    def parse_config(cls, values):
-        config = values.get("config", "{}")
-
-        if isinstance(config, str):
-            values["config"] = json.loads(config)
-
-        return values
-
-class UpdateOIDCProviderSchema(BaseModel):
-    default: bool = Field(title="Default", default=False)
-    allow_registration: bool = Field(title="Auto Register", default=False)
-    auto_launch: bool = Field(title="Auto Launch", default=False)
-    user_claim: Optional[str] = Field(title="User Claim", max_length=100, default=None)
-    config: OIDCProviderConfig = Field(title="Config")
-
-    @model_validator(mode="before")
-    def parse_config(cls, values):
-        config = values.get("config", "{}")
-
-        if isinstance(config, str):
-            values["config"] = json.loads(config)
-
-        return values
+class UpdateOIDCProviderSchema(CreateOIDCProviderSchema):
+    config: Json[UpdateOIDCProviderConfig] = Field(title="Config")

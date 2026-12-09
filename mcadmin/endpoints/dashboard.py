@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 async def dashboard_redirect(request: web.Request):
     base_url: str = get_di(request).base_url
 
-    return web.HTTPFound(f"{base_url}dashboard")
+    raise web.HTTPFound(f"{base_url}dashboard")
 
 
 @dashboard_routes.get("/dashboard")

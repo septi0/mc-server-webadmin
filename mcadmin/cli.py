@@ -1,6 +1,8 @@
 import logging
 from mcadmin.libraries.di_container import DiContainer
 from mcadmin.services.users import UsersService
+from mcadmin.services.sessions import SessionsService
+from mcadmin.services.auth_config import AuthConfigService
 from mcadmin.schemas.users import CreateUserSchema, UpdateUserSchema
 from mcadmin.utils.validate import validate_data
 
@@ -13,6 +15,7 @@ class McServerWebadminCli:
         self._handlers = {
             "dev": McServerWebadminDevCli,
             "users": McServerWebadminUsersCli,
+            "auth": McServerWebadminAuthCli,
         }
 
         handler = self._handlers.get(category)
@@ -135,6 +138,11 @@ class McServerWebadminUsersCli:
             logger.error(f"Failed to update user: {e}")
             return
 
+        # same as a password change in the web UI: existing logins end
+        if password:
+            sessions_service: SessionsService = self._di.sessions_service
+            await sessions_service.delete_all_user_sessions(user.id)
+
         logger.info(f"User updated successfully: {username}")
 
     async def delete_user(self, *, username: str) -> None:
@@ -155,3 +163,29 @@ class McServerWebadminUsersCli:
             return
 
         logger.info(f"User deleted successfully: {username}")
+
+
+class McServerWebadminAuthCli:
+    def __init__(self, *, di: DiContainer) -> None:
+        self._di = di
+        self._handlers = {
+            "enable-local": self.enable_local_login,
+        }
+
+    async def run(self, command: str, **kwargs) -> None:
+        handler = self._handlers.get(command)
+
+        if not handler:
+            raise ValueError(f"Unknown command: {command}")
+
+        await handler(**kwargs)
+
+    async def enable_local_login(self) -> None:
+        auth_config_service: AuthConfigService = self._di.auth_config_service
+
+        auth_methods = await auth_config_service.get_auth_methods()
+
+        if "local" not in auth_methods:
+            await auth_config_service.update_auth_methods([*auth_methods, "local"])
+
+        logger.info("Local login is enabled")

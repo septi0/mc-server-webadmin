@@ -1,4 +1,5 @@
-import asyncio
+import contextlib
+import logging
 from typing import BinaryIO
 from tortoise.transactions import in_transaction
 from mcadmin.models.instances import Instances
@@ -6,8 +7,17 @@ from mcadmin.models.global_properties import GlobalProperties
 from mcadmin.models.instance_backups import InstanceBackups
 from mcadmin.models.instance_datapacks import InstanceDatapacks
 from mcadmin.models.instance_mods import InstanceMods
+from mcadmin.models.app_config import AppConfig
 from mcadmin.services.server import ServerService
 from mcadmin.libraries.mc_server import McServerRunner, McServerInstMgr
+
+ADDON_MODELS = {"mods": InstanceMods, "datapacks": InstanceDatapacks}
+
+AUTO_BACKUPS_KEPT = 5
+# automatic backups up to this backup id were made before retention existed and are never removed
+AUTO_BACKUP_RETENTION_KEY = "auto_backup_retention_after_id"
+
+logger = logging.getLogger(__name__)
 
 
 class InstancesService:
@@ -23,22 +33,21 @@ class InstancesService:
         self._mc_server_runner: McServerRunner = mc_server_runner
         self._mc_server_inst_mgr: McServerInstMgr = mc_server_inst_mgr
 
-        self._log_subscribers: list[asyncio.Queue] = []
-
     async def create_instance(self, *, world_archive: BinaryIO | None = None, **kwargs) -> Instances:
         await self._mc_server_inst_mgr.download_version(kwargs["server_type"], kwargs["server_version"])
 
-        async with in_transaction():
-            instance = await Instances.create(**kwargs)
+        instance = await Instances.create(**kwargs)
 
-            instance_name = str(instance.id)
-
+        try:
             await self._mc_server_inst_mgr.create_instance(
-                instance_name,
+                str(instance.id),
                 world_archive=world_archive,
                 server_type=instance.server_type,
                 server_version=instance.server_version,
             )
+        except Exception:
+            await instance.delete()
+            raise
 
         return instance
 
@@ -51,7 +60,8 @@ class InstancesService:
         return await Instances.get_or_none(**kwargs)
 
     async def update_instance(self, instance: Instances, **kwargs) -> None:
-        await self._mc_server_inst_mgr.download_version(instance.server_type, instance.server_version)
+        # fetch the new version first, so a failed download leaves the instance untouched
+        await self._mc_server_inst_mgr.download_version(instance.server_type, kwargs.get("server_version", instance.server_version))
         await self.create_backup(instance, "auto")
 
         async with in_transaction():
@@ -74,18 +84,16 @@ class InstancesService:
     async def delete_instance(self, instance: Instances) -> None:
         server_status = self._server_service.get_server_status()
 
-        if instance.active and server_status == "running":
+        if instance.active and server_status != "stopped":
             await self._server_service.stop_server()
 
         async with in_transaction():
-            instance_name = str(instance.id)
-
             await InstanceBackups.filter(instance_id=instance.id).delete()
             await InstanceDatapacks.filter(instance_id=instance.id).delete()
             await InstanceMods.filter(instance_id=instance.id).delete()
             await instance.delete()
 
-            await self._mc_server_inst_mgr.delete_instance(instance_name)
+        await self._mc_server_inst_mgr.delete_instance(str(instance.id))
 
     async def list_instances(self) -> list[Instances]:
         return await Instances.all().order_by("-id")
@@ -103,7 +111,7 @@ class InstancesService:
         server_status = self._server_service.get_server_status()
         active_instance = await Instances.get_or_none(active=True)
 
-        if server_status == "running":
+        if server_status != "stopped":
             await self._server_service.stop_server()
 
         async with in_transaction():
@@ -116,7 +124,7 @@ class InstancesService:
 
                 await self._mc_server_inst_mgr.gen_properties(instance, properties=properties)
 
-        if server_status == "running":
+        if server_status != "stopped":
             await self._server_service.start_server()
 
     async def set_property(self, key: str, value: str) -> None:
@@ -133,147 +141,89 @@ class InstancesService:
 
     async def create_backup(self, instance: Instances, backup_type: str) -> InstanceBackups:
         metadata = await self._gen_backup_metadata(instance)
+        server_running = instance.active and self._server_service.get_server_status() != "stopped"
 
-        async with in_transaction():
+        # a running server writes the world while it's copied, so saving is paused meanwhile
+        async with self._server_service.saving_paused() if server_running else contextlib.nullcontext():
             backup = await InstanceBackups.create(instance_id=instance.id, type=backup_type, metadata=metadata)
 
-            instance_name = str(instance.id)
-            backup_name = str(backup.id)
+            try:
+                await self._mc_server_inst_mgr.create_backup(str(instance.id), str(backup.id))
+            except Exception:
+                await backup.delete()
+                raise
 
-            await self._mc_server_inst_mgr.create_backup(instance_name, backup_name)
+        if backup_type == "auto":
+            await self._prune_auto_backups(instance)
 
         return backup
 
-    async def restore_backup(self, instance: Instances, backup: InstanceBackups) -> None:
-        if instance.id != backup.instance_id:
-            raise ValueError("Backup does not belong to the specified instance")
+    async def init_auto_backup_retention(self) -> None:
+        if await AppConfig.exists(key=AUTO_BACKUP_RETENTION_KEY):
+            return
 
+        last_backup = await InstanceBackups.all().order_by("-id").first()
+        await AppConfig.create(key=AUTO_BACKUP_RETENTION_KEY, value=str(last_backup.id if last_backup else 0))
+
+    async def restore_backup(self, instance: Instances, backup: InstanceBackups) -> None:
         server_status = self._server_service.get_server_status()
 
-        if instance.active and server_status == "running":
+        if instance.active and server_status != "stopped":
             await self._server_service.stop_server()
 
+        await self._mc_server_inst_mgr.restore_backup(str(instance.id), str(backup.id))
+
+        # rows are rebuilt from the restored files, so they keep the ids the files are named by
         async with in_transaction():
             await self._restore_from_metadata(instance, backup)
 
-            instance_name = str(instance.id)
-            backup_name = str(backup.id)
-
-            await self._mc_server_inst_mgr.restore_backup(instance_name, backup_name)
-
         if not instance.active:
-            await instance.save()
             return
 
         await self._provision_and_activate(instance)
 
-        if server_status == "running":
+        if server_status != "stopped":
             await self._server_service.start_server()
 
     async def get_backup(self, instance: Instances, backup_id: int) -> InstanceBackups | None:
         return await InstanceBackups.get_or_none(instance_id=instance.id, id=backup_id)
 
     async def delete_backup(self, instance: Instances, backup: InstanceBackups) -> None:
-        if instance.id != backup.instance_id:
-            raise ValueError("Backup does not belong to the specified instance")
+        await backup.delete()
+        await self._mc_server_inst_mgr.delete_backup(str(instance.id), str(backup.id))
 
+    async def list_addons(self, instance: Instances, kind: str) -> list[InstanceMods | InstanceDatapacks]:
+        return await ADDON_MODELS[kind].filter(instance_id=instance.id).order_by("-added_at")
+
+    async def get_addon(self, instance: Instances, kind: str, addon_id: int) -> InstanceMods | InstanceDatapacks | None:
+        return await ADDON_MODELS[kind].get_or_none(instance_id=instance.id, id=addon_id)
+
+    async def add_addon(self, instance: Instances, kind: str, *, file: BinaryIO, **kwargs) -> InstanceMods | InstanceDatapacks:
+        addon = await ADDON_MODELS[kind].create(instance_id=instance.id, **kwargs)
+
+        try:
+            await self._mc_server_inst_mgr.add_addon(str(instance.id), kind, str(addon.id), file=file)
+        except Exception:
+            await addon.delete()
+            raise
+
+        return addon
+
+    async def update_addon(self, instance: Instances, kind: str, addon: InstanceMods | InstanceDatapacks, **kwargs) -> None:
         async with in_transaction():
-            await backup.delete()
+            previous_state = addon.enabled
 
-            instance_name = str(instance.id)
-            backup_name = str(backup.id)
+            addon.update_from_dict(kwargs)
+            await addon.save()
 
-            await self._mc_server_inst_mgr.delete_backup(instance_name, backup_name)
+            if "enabled" in kwargs and previous_state != addon.enabled:
+                await self._mc_server_inst_mgr.toggle_addon(str(instance.id), kind, str(addon.id), enable=addon.enabled)
 
-    async def list_datapacks(self, instance: Instances) -> list[InstanceDatapacks]:
-        return await InstanceDatapacks.filter(instance_id=instance.id).order_by("-added_at")
-
-    async def get_datapack(self, instance: Instances, datapack_id: int) -> InstanceDatapacks | None:
-        return await InstanceDatapacks.get_or_none(instance_id=instance.id, id=datapack_id)
-
-    async def add_datapack(self, instance: Instances, *, datapack_archive: BinaryIO, **kwargs) -> InstanceDatapacks:
+    async def delete_addon(self, instance: Instances, kind: str, addon: InstanceMods | InstanceDatapacks) -> None:
         async with in_transaction():
-            datapack = await InstanceDatapacks.create(instance_id=instance.id, **kwargs)
+            await addon.delete()
 
-            instance_name = str(instance.id)
-            datapack_name = str(datapack.id)
-
-            await self._mc_server_inst_mgr.add_datapack(instance_name, datapack_name, datapack_archive=datapack_archive)
-
-        return datapack
-    
-    async def update_datapack(self, instance: Instances, datapack: InstanceDatapacks, **kwargs) -> None:
-        if instance.id != datapack.instance_id:
-            raise ValueError("Datapack does not belong to the specified instance")
-
-        async with in_transaction():
-            previous_state = datapack.enabled
-
-            datapack.update_from_dict(kwargs)
-            await datapack.save()
-            
-            instance_name = str(instance.id)
-            datapack_name = str(datapack.id)
-            
-            if "enabled" in kwargs and previous_state != datapack.enabled:
-                await self._mc_server_inst_mgr.toggle_datapack(instance_name, datapack_name, enable=datapack.enabled)
-
-    async def delete_datapack(self, instance: Instances, datapack: InstanceDatapacks) -> None:
-        if instance.id != datapack.instance_id:
-            raise ValueError("Datapack does not belong to the specified instance")
-
-        async with in_transaction():
-            await datapack.delete()
-
-            instance_name = str(instance.id)
-            datapack_name = str(datapack.id)
-
-            await self._mc_server_inst_mgr.delete_datapack(instance_name, datapack_name)
-
-    async def list_mods(self, instance: Instances) -> list[InstanceMods]:
-        return await InstanceMods.filter(instance_id=instance.id).order_by("-added_at")
-
-    async def get_mod(self, instance: Instances, mod_id: int) -> InstanceMods | None:
-        return await InstanceMods.get_or_none(instance_id=instance.id, id=mod_id)
-
-    async def add_mod(self, instance: Instances, *, mod_jar: BinaryIO, **kwargs) -> InstanceMods:
-        async with in_transaction():
-            mod = await InstanceMods.create(instance_id=instance.id, **kwargs)
-
-            instance_name = str(instance.id)
-            mod_name = str(mod.id)
-
-            await self._mc_server_inst_mgr.add_mod(instance_name, mod_name, mod_jar=mod_jar)
-
-        return mod
-    
-    async def update_mod(self, instance: Instances, mod: InstanceMods, **kwargs) -> None:
-        if instance.id != mod.instance_id:
-            raise ValueError("Mod does not belong to the specified instance")
-
-        async with in_transaction():
-            previous_state = mod.enabled
-
-            mod.update_from_dict(kwargs)
-            await mod.save()
-            
-            instance_name = str(instance.id)
-            mod_name = str(mod.id)
-            
-            if "enabled" in kwargs and previous_state != mod.enabled:
-                await self._mc_server_inst_mgr.toggle_mod(instance_name, mod_name, enable=mod.enabled)
-
-    async def delete_mod(self, instance: Instances, mod: InstanceMods) -> None:
-        if instance.id != mod.instance_id:
-            raise ValueError("Mod does not belong to the specified instance")
-
-        async with in_transaction():
-            await mod.delete()
-
-            instance_name = str(instance.id)
-            mod_name = str(mod.id)
-
-            await self._mc_server_inst_mgr.delete_mod(instance_name, mod_name)
+            await self._mc_server_inst_mgr.delete_addon(str(instance.id), kind, str(addon.id))
 
     def get_level_types(self) -> list[str]:
         return self._mc_server_inst_mgr.get_level_types()
@@ -291,31 +241,46 @@ class InstancesService:
         return self._mc_server_inst_mgr.get_server_capabilities(server_type)
 
     async def _provision_and_activate(self, instance: Instances) -> None:
-        # flag all instances as inactive
-        await Instances.filter(active=True).update(active=False)
-
         server_status = self._server_service.get_server_status()
 
-        if server_status == "running":
+        if server_status != "stopped":
             await self._server_service.stop_server()
 
-        async with in_transaction():
-            instance.active = True
-            await instance.save()
+        try:
+            async with in_transaction():
+                await Instances.filter(active=True).exclude(id=instance.id).update(active=False)
 
-            instance_name = str(instance.id)
-            properties = await self.get_joined_properties(instance)
+                instance.active = True
+                await instance.save()
 
-            await self._mc_server_inst_mgr.gen_properties(instance_name, properties=properties)
-            await self._mc_server_inst_mgr.activate_instance(instance_name)
+                instance_name = str(instance.id)
+                properties = await self.get_joined_properties(instance)
 
-        if server_status == "running":
-            await self._server_service.start_server()
+                await self._mc_server_inst_mgr.gen_properties(instance_name, properties=properties)
+                await self._mc_server_inst_mgr.activate_instance(instance_name)
+        finally:
+            # on failure 'current' still points at the previous instance
+            if server_status != "stopped":
+                await self._server_service.start_server()
+
+    async def _prune_auto_backups(self, instance: Instances) -> None:
+        retention = await AppConfig.get_or_none(key=AUTO_BACKUP_RETENTION_KEY)
+
+        if not retention:
+            return
+
+        backups = await InstanceBackups.filter(instance_id=instance.id, type="auto", id__gt=int(retention.value)).order_by("-id")
+
+        for backup in backups[AUTO_BACKUPS_KEPT:]:
+            try:
+                await self.delete_backup(instance, backup)
+            except Exception as e:
+                logger.warning(f"Failed to remove old automatic backup {backup.id} of instance {instance.id} ({e})")
 
     async def _gen_backup_metadata(self, instance: Instances) -> dict:
         metadata = {}
-        datapacks_fields = ["name", "added_at"]
-        mods_fields = ["name", "added_at"]
+        datapacks_fields = ["id", "name", "added_at"]
+        mods_fields = ["id", "name", "added_at"]
 
         metadata["instance"] = {"server_version": instance.server_version, "server_type": instance.server_type}
         metadata["datapacks"] = [{field: str(getattr(dp, field)) for field in datapacks_fields} for dp in await InstanceDatapacks.filter(instance_id=instance.id)]
@@ -333,18 +298,15 @@ class InstancesService:
             instance.update_from_dict(metadata["instance"])
             await instance.save()
 
-        if metadata.get("datapacks") is not None:
-            # delete existing datapacks
-            await InstanceDatapacks.filter(instance_id=instance.id).delete()
+        for kind, model in ADDON_MODELS.items():
+            entries = metadata.get(kind) or []
+            # backups made before ids were stored list addons in id order
+            by_id = {int(e["id"]): e for e in entries if "id" in e}
+            legacy = [e for e in entries if "id" not in e]
 
-            # add datapacks from metadata
-            for dp in metadata["datapacks"]:
-                await InstanceDatapacks.create(instance_id=instance.id, **dp)
+            await model.filter(instance_id=instance.id).delete()
 
-        if metadata.get("mods") is not None:
-            # delete existing mods
-            await InstanceMods.filter(instance_id=instance.id).delete()
+            for index, (addon_id, enabled) in enumerate(self._mc_server_inst_mgr.list_addons(str(instance.id), kind)):
+                entry = by_id.get(addon_id) or (legacy[index] if index < len(legacy) else {})
 
-            # add mods from metadata
-            for mod in metadata["mods"]:
-                await InstanceMods.create(instance_id=instance.id, **mod)
+                await model.create(id=addon_id, instance_id=instance.id, name=entry.get("name", str(addon_id)), enabled=enabled)

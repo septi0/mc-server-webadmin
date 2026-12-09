@@ -1,8 +1,7 @@
 import os
 import logging
-import httpx
-import aiofiles
 from packaging import version
+from .download import download_file
 
 __all__ = ["McServerPatcher"]
 
@@ -74,11 +73,5 @@ class McServerPatcher:
         return args
 
     async def _download_file(self, url: str, dest: str) -> None:
-        logger.info(f"Downloading {url}")
-
-        async with httpx.AsyncClient() as client:
-            response = await client.get(url)
-            response.raise_for_status()
-
-            async with aiofiles.open(dest, "wb") as f:
-                await f.write(response.content)
+        # Mojang object urls carry the file's sha1: .../objects/<sha1>/<name>
+        await download_file(url, dest, sha1=url.rsplit("/", 2)[-2])

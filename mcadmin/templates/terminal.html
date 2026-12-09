@@ -4,7 +4,7 @@
 
 {% block styles %}
 {{ super() }}
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css">
+<link rel="stylesheet" href="{{ base_url }}static/vendor/xterm-5.5.0/xterm.css">
 {% endblock %}
 
 {% block content %}
@@ -44,7 +44,7 @@
 
 {% block scripts %}
 {{ super() }}
-<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js"></script>
+<script src="{{ base_url }}static/vendor/xterm-5.5.0/xterm.js"></script>
+<script src="{{ base_url }}static/vendor/xterm-addon-fit-0.8.0/xterm-addon-fit.js"></script>
 <script src="{{ base_url }}static/js/pages/terminal.js?v={{ build_version }}"></script>
 {% endblock %}

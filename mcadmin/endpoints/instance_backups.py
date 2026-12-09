@@ -1,49 +1,29 @@
-import logging
 import aiohttp_jinja2
 from aiohttp import web
-from mcadmin.utils.web import get_di
+from mcadmin.utils.web import get_di, get_instance_or_404
+from mcadmin.exceptions import NotFoundError
 from mcadmin.services.instances import InstancesService
 from mcadmin.utils.validate import require_roles
 
 instance_backups_routes = web.RouteTableDef()
-logger = logging.getLogger(__name__)
 
 
-@instance_backups_routes.get("/instances/{instance_id}/backups")
+@instance_backups_routes.get(r"/instances/{instance_id:\d+}/backups")
 @require_roles(["user", "admin"])
 @aiohttp_jinja2.template("instance_backups.html")
 async def instance_backups_template(request: web.Request):
-    instances_service: InstancesService = get_di(request).instances_service
+    instance = await get_instance_or_404(request)
 
-    instance_id = int(request.match_info.get("instance_id", 0))
-    data = {}
-
-    instance = await instances_service.get_instance(id=instance_id)
-
-    if not instance:
-        raise web.HTTPNotFound(text="Instance not found")
-
-    data["instance"] = instance
-
-    return data
+    return {"instance": instance}
 
 
-@instance_backups_routes.get("/api/instances/{instance_id}/backups")
+@instance_backups_routes.get(r"/api/instances/{instance_id:\d+}/backups")
 @require_roles(["user", "admin"])
 async def instance_backups_get(request: web.Request):
     instances_service: InstancesService = get_di(request).instances_service
 
-    instance_id = int(request.match_info.get("instance_id", 0))
-
-    instance = await instances_service.get_instance(id=instance_id)
-
-    if not instance:
-        return web.json_response({"status": "error", "message": "Instance not found"}, status=404)
-
+    instance = await get_instance_or_404(request)
     backups = await instances_service.list_backups(instance)
-
-    if not backups:
-        return web.json_response([])
 
     backups_list = []
 
@@ -60,76 +40,48 @@ async def instance_backups_get(request: web.Request):
     return web.json_response(backups_list)
 
 
-@instance_backups_routes.post("/api/instances/{instance_id}/backups")
+@instance_backups_routes.post(r"/api/instances/{instance_id:\d+}/backups")
 @require_roles(["user", "admin"])
 async def instance_backup_create(request: web.Request):
     instances_service: InstancesService = get_di(request).instances_service
 
-    instance_id = int(request.match_info.get("instance_id", 0))
+    instance = await get_instance_or_404(request)
 
-    instance = await instances_service.get_instance(id=instance_id)
-
-    if not instance:
-        return web.json_response({"status": "error", "message": "Instance not found"}, status=404)
-
-    try:
-        backup = await instances_service.create_backup(instance, "user")
-    except Exception as e:
-        logger.error(f"Error creating backup for instance {instance.id}: {e}")
-        return web.json_response({"status": "error", "message": "Failed to create backup"}, status=500)
+    await instances_service.create_backup(instance, "user")
 
     return web.json_response({"status": "success", "message": "Backup successfully created"})
 
 
-@instance_backups_routes.delete("/api/instances/{instance_id}/backups/{backup_id}")
+@instance_backups_routes.delete(r"/api/instances/{instance_id:\d+}/backups/{backup_id:\d+}")
 @require_roles(["user", "admin"])
 async def instance_backup_delete(request: web.Request):
     instances_service: InstancesService = get_di(request).instances_service
 
-    instance_id = int(request.match_info.get("instance_id", 0))
-    backup_id = int(request.match_info.get("backup_id", 0))
+    instance = await get_instance_or_404(request)
+    backup = await _get_backup_or_404(request, instance)
 
-    instance = await instances_service.get_instance(id=instance_id)
-
-    if not instance:
-        return web.json_response({"status": "error", "message": "Instance not found"}, status=404)
-
-    backup = await instances_service.get_backup(instance, backup_id)
-
-    if not backup:
-        return web.json_response({"status": "error", "message": "Backup not found"}, status=404)
-
-    try:
-        await instances_service.delete_backup(instance, backup)
-    except Exception as e:
-        logger.error(f"Error deleting backup {backup.id} for instance {instance.id}: {e}")
-        return web.json_response({"status": "error", "message": "Failed to delete backup"}, status=500)
+    await instances_service.delete_backup(instance, backup)
 
     return web.json_response({"status": "success", "message": "Backup successfully deleted"})
 
 
-@instance_backups_routes.post("/api/instances/{instance_id}/backups/{backup_id}/restore")
+@instance_backups_routes.post(r"/api/instances/{instance_id:\d+}/backups/{backup_id:\d+}/restore")
 @require_roles(["user", "admin"])
 async def instance_backup_restore(request: web.Request):
     instances_service: InstancesService = get_di(request).instances_service
 
-    instance_id = int(request.match_info.get("instance_id", 0))
-    backup_id = int(request.match_info.get("backup_id", 0))
+    instance = await get_instance_or_404(request)
+    backup = await _get_backup_or_404(request, instance)
 
-    instance = await instances_service.get_instance(id=instance_id)
-
-    if not instance:
-        return web.json_response({"status": "error", "message": "Instance not found"}, status=404)
-
-    backup = await instances_service.get_backup(instance, backup_id)
-
-    if not backup:
-        return web.json_response({"status": "error", "message": "Backup not found"}, status=404)
-
-    try:
-        await instances_service.restore_backup(instance, backup)
-    except Exception as e:
-        logger.error(f"Error restoring backup {backup.id} for instance {instance.id}: {e}")
-        return web.json_response({"status": "error", "message": "Failed to restore backup"}, status=500)
+    await instances_service.restore_backup(instance, backup)
 
     return web.json_response({"status": "success", "message": "Backup successfully restored"})
+
+
+async def _get_backup_or_404(request: web.Request, instance):
+    backup = await get_di(request).instances_service.get_backup(instance, int(request.match_info["backup_id"]))
+
+    if not backup:
+        raise NotFoundError("Backup not found")
+
+    return backup

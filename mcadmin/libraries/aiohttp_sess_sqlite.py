@@ -51,7 +51,7 @@ class SqliteTortoiseStorage(AbstractStorage):
             return Session(None, data=None, new=True, max_age=self.max_age)
 
         # match user agent
-        if self.match_user_agent and row.user_agent != request.headers.get("User-Agent", "unknown"):  # type: ignore
+        if self.match_user_agent and row.user_agent != self._get_user_agent(request):  # type: ignore
             await row.delete()
             return Session(None, data=None, new=True, max_age=self.max_age)
 
@@ -74,12 +74,17 @@ class SqliteTortoiseStorage(AbstractStorage):
 
             self.save_cookie(response, token, max_age=session.max_age)
 
+            if request.get("proto") == "https":
+                response.cookies[self.cookie_name]["secure"] = True
+
+            user_agent = self._get_user_agent(request)
+
             await self._sess_model.create(
                 token=token,
                 user_id=sess_data.get("user_id", 0),
                 ip=self._get_ip(request),
-                user_agent=request.headers.get("User-Agent", ""),
-                device=self._ua_to_device(request.headers.get("User-Agent", "")),
+                user_agent=user_agent,
+                device=self._ua_to_device(user_agent),
                 data=data_str,
                 expiry=expiry,
             )
@@ -106,6 +111,10 @@ class SqliteTortoiseStorage(AbstractStorage):
         device_type = "PC" if ua.is_pc else ("Mobile" if ua.is_mobile else "Tablet" if ua.is_tablet else "Bot" if ua.is_bot else "Other")
 
         return f"{browser} on {os} ({device_type})"
+
+    def _get_user_agent(self, request: web.Request) -> str:
+        # the column holds 255 characters, in-app mobile browsers send longer ones
+        return request.headers.get("User-Agent", "")[:255]
 
     def _get_ip(self, request: web.Request) -> str:
         return request.get("real_ip", request.remote) or ""

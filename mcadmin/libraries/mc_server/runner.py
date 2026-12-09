@@ -6,6 +6,7 @@ import asyncio
 import aiofiles
 import re
 import shlex
+import signal
 from datetime import datetime, timezone
 from typing import Any
 
@@ -23,16 +24,10 @@ class McServerRunnerError(Exception):
 
 
 class McServerRunnerEvent:
-    def __init__(
-        self,
-        type: str,
-        metadata: dict | None = None,
-        *,
-        loop: asyncio.AbstractEventLoop | None = None,
-    ) -> None:
+    def __init__(self, type: str, metadata: dict | None = None) -> None:
         self._type: str = type
         self._metadata: dict | None = metadata
-        self._reply: asyncio.Future = (loop or asyncio.get_running_loop()).create_future()
+        self._reply: asyncio.Future = asyncio.get_running_loop().create_future()
 
     @property
     def type(self) -> str:
@@ -67,11 +62,14 @@ class McServerRunner:
         self._proc = None
         self._proc_wait_task = None
         self._proc_stdout_task = None
+        self._online_players: set[str] = set()
 
+        # join/leave are anchored to the log prefix, so chat lines and failed logins don't match
         self._log_patterns = {
             "initialized": re.compile(r"\bDone \(\d+\.\d+s\)!", re.IGNORECASE),
-            "join": re.compile(r"\bjoined the game\b", re.IGNORECASE),
-            "leave": re.compile(r"\b(?:left the game|lost connection)\b", re.IGNORECASE),
+            # from 26.3 these lines read "]: System chat: Steve joined the game"
+            "join": re.compile(r"\]: (?:System chat: )?(?P<name>[A-Za-z0-9_]{1,16}) joined the game$"),
+            "leave": re.compile(r"\]: (?:System chat: )?(?P<name>[A-Za-z0-9_]{1,16}) left the game$"),
             "stats": re.compile(r"(?:There are\s+(?P<n1>\d+)\s+of a max of\s+\d+\s+players online:|Players\s*\((?P<n2>\d+)\):)", re.IGNORECASE),
         }
 
@@ -95,24 +93,15 @@ class McServerRunner:
 
     async def start_server(self) -> bool:
         """Start the Minecraft server"""
-        evt = McServerRunnerEvent("start")
-
-        await self._tasks_queue.put(evt)
-        return await asyncio.wait_for(evt.reply, timeout=60)
+        return await self._request("start")
 
     async def stop_server(self) -> bool:
         """Stop the Minecraft server"""
-        evt = McServerRunnerEvent("stop")
-
-        await self._tasks_queue.put(evt)
-        return await asyncio.wait_for(evt.reply, timeout=60)
+        return await self._request("stop")
 
     async def restart_server(self) -> bool:
         """Restart the Minecraft server"""
-        evt = McServerRunnerEvent("restart")
-
-        await self._tasks_queue.put(evt)
-        return await asyncio.wait_for(evt.reply, timeout=60)
+        return await self._request("restart")
 
     def get_server_status(self) -> str:
         """Get the current server status"""
@@ -168,6 +157,7 @@ class McServerRunner:
                     # wait for the task to finish
                     await asyncio.gather(event_task, return_exceptions=True)
 
+                self._online_players.clear()
                 await self._set_server_stats(
                     started=False,
                     started_at=None,
@@ -187,35 +177,60 @@ class McServerRunner:
 
             logger.debug(f"Received event: {event.type} with metadata: {event.metadata}")
 
+            # the caller stopped waiting for this event, so it isn't run late
+            if event.reply.cancelled():
+                self._tasks_queue.task_done()
+                continue
+
             try:
                 if event.type == "start":
                     if self._is_running():
                         raise McServerRunnerError("Server is already running")
                     else:
                         await self._start_server()
-                        event.reply.set_result(True)
+                        result = True
                 elif event.type == "stop":
                     if not self._is_running():
                         raise McServerRunnerError("Server is not running")
                     else:
-                        rc = await self._stop_server()
-                        event.reply.set_result(True)
+                        await self._stop_server()
+                        result = True
                 elif event.type == "restart":
                     if self._is_running():
                         await self._stop_server()
                     await self._start_server()
-                    event.reply.set_result({"status": "restarted"})
+                    result = {"status": "restarted"}
                 else:
                     raise McServerRunnerError(f"Unknown event type: {event.type}")
             except Exception as e:
                 logger.error(f"Error handling event {event.type}: {e}")
-                event.reply.set_exception(e)
+                result = e
+
+            # the caller may have timed out while the event ran
+            if not event.reply.done():
+                if isinstance(result, Exception):
+                    event.reply.set_exception(result)
+                else:
+                    event.reply.set_result(result)
 
             self._tasks_queue.task_done()
+
+    async def _request(self, event_type: str) -> bool:
+        evt = McServerRunnerEvent(event_type)
+
+        await self._tasks_queue.put(evt)
+
+        try:
+            return await asyncio.wait_for(evt.reply, timeout=60)
+        except asyncio.TimeoutError:
+            raise McServerRunnerError("The server is taking longer than 60 seconds, check its status and try again")
 
     async def _start_server(self, *, event: str = "") -> None:
         if self._is_running():
             return
+
+        if not os.path.isdir(self._current_dir):
+            raise McServerRunnerError("No active instance")
 
         xms = self._server_config.get("java_min_memory", "1024M")
         xmx = self._server_config.get("java_max_memory", "1024M")
@@ -244,7 +259,7 @@ class McServerRunner:
             env={**os.environ, **env},
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,  # allow the process to be in a new session so that we can gracefully shutdown the minecraft server
         )
 
@@ -256,6 +271,7 @@ class McServerRunner:
         else:
             started = self._server_stats.get("started", False)
 
+        self._online_players.clear()
         await self._set_server_stats(
             started=started,
             started_at=datetime.now(timezone.utc).isoformat(),
@@ -282,8 +298,10 @@ class McServerRunner:
             # wait a bit for clean exit
             await asyncio.wait_for(self._proc.wait(), timeout=30)
         except asyncio.TimeoutError:
+            # signal the whole process group, so a java started by an older script without exec stops too
+            # no SIGKILL: java still saving the world exits on its own once the save is done
             logger.warning("Graceful stop timed out; terminating MC...")
-            self._proc.terminate()
+            self._signal_process_group(signal.SIGTERM)
             await self._proc.wait()
         finally:
             rc = self._proc.returncode if self._proc else 0
@@ -298,6 +316,7 @@ class McServerRunner:
             else:
                 started = self._server_stats.get("started", False)
 
+            self._online_players.clear()
             await self._set_server_stats(
                 started=started,
                 started_at=None,
@@ -331,15 +350,15 @@ class McServerRunner:
             logger.info(f"MC server ready")
             await self._set_server_stats(initialized=True)
 
-        # increment player count if a player joins
-        elif self._log_patterns["join"].search(line):
+        elif match := self._log_patterns["join"].search(line):
             logger.info(f"Player joined the game")
-            await self._set_server_stats(players=self._server_stats.get("players", 0) + 1)
+            self._online_players.add(match.group("name"))
+            await self._set_server_stats(players=len(self._online_players))
 
-        # decrement player count if a player leaves or looses connection
-        elif self._log_patterns["leave"].search(line):
+        elif match := self._log_patterns["leave"].search(line):
             logger.info(f"Player left the game")
-            await self._set_server_stats(players=max(self._server_stats.get("players", 0) - 1, 0))
+            self._online_players.discard(match.group("name"))
+            await self._set_server_stats(players=len(self._online_players))
 
         # get players count from server stats
         elif match := self._log_patterns["stats"].search(line):
@@ -379,15 +398,7 @@ class McServerRunner:
         if not self._events_queue:
             return
 
-        try:
-            self._events_queue.put_nowait((ev_type, data))
-        except asyncio.QueueFull:
-            logger.warning(f"Events queue is full. dropping oldest event")
-            with contextlib.suppress(Exception):
-                # queue full. Drop the oldest event and add the new one
-                self._events_queue.get_nowait()
-                self._events_queue.task_done()
-                self._events_queue.put_nowait(data)
+        self._events_queue.put_nowait((ev_type, data))
 
     def _load_server_stats(self) -> dict:
         path = os.path.join(self._current_dir, "server_stats.json")
@@ -397,6 +408,11 @@ class McServerRunner:
 
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
+
+    def _signal_process_group(self, sig: int) -> None:
+        # the process was started in its own session, so its pid is the group id
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(self._proc.pid, sig)
 
     def _is_running(self) -> bool:
         return bool(self._proc) and (self._proc.returncode is None)
