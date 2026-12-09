@@ -1,0 +1,16 @@
+[Unit]
+Description=mc-server-webadmin
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=/opt/mc-server-webadmin/bin/mc-server-webadmin
+Restart=on-failure
+RestartSec=5
+# leaves time for the running Minecraft server to save its world before systemd kills it
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

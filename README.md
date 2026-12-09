@@ -105,8 +105,11 @@ Create `/etc/opt/mc-server-webadmin/config.yml` from [config.sample.yml](config.
 
 ### Run
 
+Copy [mc-server-webadmin.sample.service](mc-server-webadmin.sample.service) to `/etc/systemd/system/mc-server-webadmin.service`, then:
+
 ```bash
-mc-server-webadmin
+systemctl daemon-reload
+systemctl enable --now mc-server-webadmin
 ```
 
 Open [http://localhost:8000](http://localhost:8000) and create the admin account on the setup page. The data folder is `/var/opt/mc-server-webadmin` when the panel runs as root, `~/.mc-server-webadmin` otherwise, unless you pass `--data`.
