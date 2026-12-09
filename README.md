@@ -95,18 +95,18 @@ On Debian or Ubuntu: `apt install python3-venv` plus a JRE, for example `openjdk
 
 ```bash
 python3 -m venv /opt/mc-server-webadmin
-/opt/mc-server-webadmin/bin/pip install git+https://github.com/septi0/mc-server-webadmin.git@v1.4.0
+/opt/mc-server-webadmin/bin/pip install git+https://github.com/septi0/mc-server-webadmin.git@v1.5.0
 ln -s /opt/mc-server-webadmin/bin/mc-server-webadmin /usr/local/bin/mc-server-webadmin
 ```
 
 ### Configure
 
-Create `/etc/mc-server-webadmin/config.yml` from [config.sample.yml](config.sample.yml), and set `java_bin` to your Java binary.
+Create `/etc/opt/mc-server-webadmin/config.yml` from [config.sample.yml](config.sample.yml), and set `java_bin` to your Java binary.
 
 ### Run
 
 ```bash
-mc-server-webadmin --config /etc/mc-server-webadmin/config.yml
+mc-server-webadmin
 ```
 
 Open [http://localhost:8000](http://localhost:8000) and create the admin account on the setup page. The data folder is `/var/opt/mc-server-webadmin` when the panel runs as root, `~/.mc-server-webadmin` otherwise, unless you pass `--data`.
@@ -121,7 +121,7 @@ docker exec -it <container-name> mc-server-webadmin users --help
 
 ### Local installation
 ```bash
-mc-server-webadmin --config /etc/mc-server-webadmin/config.yml users --help
+mc-server-webadmin users --help
 ```
 
 If OpenID Connect is the only login method and the provider stops working, `mc-server-webadmin auth enable-local` turns username and password login back on.
