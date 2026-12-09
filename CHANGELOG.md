@@ -2,7 +2,7 @@
 
 Changes people running Mc-Server-Webadmin will notice, newest first. Upgrade notes call out anything to do before or after upgrading. Releases before v1.4.0 are listed as [git tags](https://github.com/septi0/mc-server-webadmin/tags).
 
-## v1.5.0 (unreleased)
+## v1.5.0 (2026-12-09)
 
 - **Data folder**: outside Docker, the data now lives in `/var/opt/mc-server-webadmin/` when the panel runs as root (`~/.mc-server-webadmin/` otherwise), instead of inside the venv. `--data` still overrides it.
 
