@@ -3,6 +3,7 @@ import asyncio
 from mcadmin.services.auth_config import AuthConfigService
 from mcadmin.services.oidc import OIDCService
 from mcadmin.utils.hash import hash_str
+from mcadmin.info import __version__
 from mcadmin.libraries.mc_server import McServerRunner, McServerInstMgr
 from mcadmin.libraries.di_container import DiContainer
 from mcadmin.libraries.queue_dispatcher import QueueDispatcher
@@ -17,13 +18,6 @@ __all__ = ["setup_di"]
 
 
 def setup_di(deps: DiContainer, *, config: dict, data_directory: str = "") -> None:
-    build_version = ""
-    app_version = ""
-
-    with open(os.path.join(os.path.dirname(__file__), "VERSION"), "r") as f:
-        app_version = f.read().strip()
-        build_version = hash_str(app_version)
-
     config_obj = ConfigSchema(**config)
 
     mc_server_config = config_obj.mc_server.model_dump()
@@ -49,8 +43,8 @@ def setup_di(deps: DiContainer, *, config: dict, data_directory: str = "") -> No
     # data
     deps.mc_server_config = mc_server_config
     deps.web_server_config = web_server_config
-    deps.app_version = app_version
-    deps.build_version = build_version
+    deps.app_version = __version__
+    deps.build_version = hash_str(__version__)
     deps.base_url = base_url
     # queues
     deps.mc_server_ev_queue = asyncio.Queue()

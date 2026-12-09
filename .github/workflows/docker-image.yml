@@ -41,6 +41,14 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Check the tag matches the version in info.py
+        run: |
+          APP_VERSION=$(sed -nE 's/^__version__ = "([^"]+)"$/\1/p' mcadmin/info.py)
+          if [ "${GITHUB_REF_NAME#v}" != "$APP_VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match __version__ $APP_VERSION in mcadmin/info.py"
+            exit 1
+          fi
+
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@v6

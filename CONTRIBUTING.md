@@ -187,6 +187,6 @@ These are design decisions, not missing features. Open an issue before changing 
 
 ## Releases
 
-The version is in `mcadmin/VERSION`. A release bumps it and is tagged `vX.Y.Z`. Pushing the tag builds the Docker image and publishes it as `X.Y.Z`, `X.Y` and `latest`. The README installs `latest`.
+The version lives only in `mcadmin/info.py`. A release bumps it and is tagged `vX.Y.Z`. Pushing the tag checks that the tag matches `info.py`, then builds the Docker image and publishes it as `X.Y.Z`, `X.Y` and `latest`. The README installs `latest`.
 
 Every change people running the panel will notice gets a line in `CHANGELOG.md` under the coming version, `## vX.Y.Z (unreleased)`, newest first. Add an **Upgrade notes** entry when something must be done before or after upgrading. The release commit replaces `unreleased` with the date.

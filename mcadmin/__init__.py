@@ -1,14 +1,9 @@
 import sys
-import os
 import argparse
 from pydantic import ValidationError
 from mcadmin.manager import McServerWebadminManager
 from mcadmin.exceptions import McServerWebadminRuntimeError
-from mcadmin.info import __app_name__, __description__, __author__, __author_email__, __author_url__, __license__
-
-__version__ = ""
-with open(os.path.join(os.path.dirname(__file__), "VERSION"), "r") as f:
-    __version__ = f.read().strip()
+from mcadmin.info import __app_name__, __version__, __description__
 
 
 def main():

@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mc-server-webadmin"
+dynamic = ["version", "dependencies"]
+description = "A lightweight web interface and process manager for running Minecraft servers (Vanilla or Forge) in Docker, with support for world creation, version switching, and start/stop controls."
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Septimiu Ujica", email = "hello@septi.ro" }]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Utilities",
+]
+
+[project.urls]
+Homepage = "https://github.com/septi0/mc-server-webadmin"
+
+[project.scripts]
+mc-server-webadmin = "mcadmin:main"
+
+[tool.setuptools.dynamic]
+# the version lives in mcadmin/info.py, which the app also reads for --version
+version = { attr = "mcadmin.info.__version__" }
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.packages.find]
+include = ["mcadmin*"]
+
+[tool.setuptools.package-data]
+mcadmin = ["migrations/**/*", "static/**/*", "templates/*"]
