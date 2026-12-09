@@ -9,3 +9,4 @@ __pycache__/
 venv/
 uploads/*
 /app.db
+.claude/settings.local.json

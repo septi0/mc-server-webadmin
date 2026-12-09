@@ -88,9 +88,6 @@ class McServerWebadminManager:
 
         return config
 
-    def _is_venv(self) -> bool:
-        return sys.prefix != getattr(sys, "base_prefix", sys.prefix)
-
     def _get_pid_filepath(self) -> str:
         if os.getuid() == 0:
             return "/var/run/mc-server-webadmin.pid"
@@ -125,10 +122,8 @@ class McServerWebadminManager:
     def _gen_data_directory(self) -> str:
         if os.getenv("APP_ENV", "") == "docker":
             data_directory = "/data"
-        elif self._is_venv():
-            data_directory = os.path.join(sys.prefix, "var")
         elif os.getuid() == 0:
-            data_directory = f"/var/lib/mc-server-webadmin/"
+            data_directory = f"/var/opt/mc-server-webadmin/"
         else:
             data_directory = os.path.expanduser(f"~/.mc-server-webadmin/")
 

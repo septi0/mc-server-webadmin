@@ -109,7 +109,7 @@ Create `/etc/mc-server-webadmin/config.yml` from [config.sample.yml](config.samp
 mc-server-webadmin --config /etc/mc-server-webadmin/config.yml
 ```
 
-Open [http://localhost:8000](http://localhost:8000) and create the admin account on the setup page. The data folder is `/opt/mc-server-webadmin/var` unless you pass `--data`.
+Open [http://localhost:8000](http://localhost:8000) and create the admin account on the setup page. The data folder is `/var/opt/mc-server-webadmin` when the panel runs as root, `~/.mc-server-webadmin` otherwise, unless you pass `--data`.
 
 ## Running commands via CLI
 Check the help for available commands as this feature is still under development.

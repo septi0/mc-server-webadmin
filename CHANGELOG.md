@@ -2,6 +2,14 @@
 
 Changes people running Mc-Server-Webadmin will notice, newest first. Upgrade notes call out anything to do before or after upgrading. Releases before v1.4.0 are listed as [git tags](https://github.com/septi0/mc-server-webadmin/tags).
 
+## v1.5.0 (unreleased)
+
+- **Data folder**: outside Docker, the data now lives in `/var/opt/mc-server-webadmin/` when the panel runs as root (`~/.mc-server-webadmin/` otherwise), instead of inside the venv. `--data` still overrides it.
+
+**Upgrade notes:**
+
+- venv installs: before updating, move `<venv>/var` (for example `/opt/mc-server-webadmin/var`) to `/var/opt/mc-server-webadmin`, or start the panel with `--data` and the old path.
+
 ## v1.4.0 (2026-12-08)
 
 - **Setup page for the first admin**: on a fresh install, the panel asks you to create the admin account instead of printing a generated password in the log. An admin account that was deleted is no longer recreated on restart.
